@@ -139,6 +139,16 @@ def extract_claims(
         try:
             data = json.loads(line)
         except json.JSONDecodeError:
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "An LLM claim response line was not valid JSON and "
+                            "was discarded."
+                        ),
+                    )
+                )
             continue  # skip malformed lines
         if not isinstance(data, dict):
             continue
@@ -146,6 +156,18 @@ def extract_claims(
         text = data.get("text", "")
         if not isinstance(text, str):
             text = str(text)
+        if not text.strip():
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "An LLM claim response without claim text was "
+                            "discarded."
+                        ),
+                    )
+                )
+            continue
 
         # Deduplicate by normalized text (whitespace + case); keep the first
         # occurrence's metadata (claim_id, page, section, figure, table).
@@ -171,4 +193,11 @@ def extract_claims(
         )
         claims.append(claim)
 
+    if not claims and gaps is not None and not gaps:
+        gaps.append(
+            ReportingGap(
+                kind=GapKind.MISSING_EVIDENCE,
+                description="The LLM returned no usable claims for this paper.",
+            )
+        )
     return claims

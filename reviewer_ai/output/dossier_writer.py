@@ -1,139 +1,329 @@
-"""Write the dossier for a single paper: Markdown + JSON output."""
+"""Build contract-validated Markdown and JSON dossiers."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Dict, List
 
-from reviewer_ai.core.models import Paper, Verdict, Claim, CollectionSummary
-from reviewer_ai.core.citations import parse_citation, format_citation, validate_citation_format
+from reviewer_ai.core.citations import (
+    make_paper_citation,
+    parse_citation,
+    validate_citation_format,
+)
+from reviewer_ai.core.models import Paper, Verdict
+from ai_reviewer.contracts import (
+    ClaimVerdict,
+    DataCodeStatus,
+    Evidence,
+    EvidenceKind,
+    GapKind,
+    PaperDossier,
+    ReportingGap,
+    VerdictStatus,
+)
+from ai_reviewer.validation import (
+    audit_paper_sources,
+    derive_recommendation,
+    summarize_verdicts,
+)
+
+
+def _source_evidence(paper: Paper, verdict: Verdict) -> Evidence | None:
+    citation = verdict.citation
+    if not citation or not validate_citation_format(citation):
+        return None
+
+    from reviewer_ai.verification.textual_verifier import _source_citations
+
+    source_text = _source_citations(paper).get(citation)
+    quote = verdict.evidence.text.strip()
+    if not source_text or not quote or quote not in source_text:
+        return None
+
+    parsed = parse_citation(citation)
+    source_path = parsed.get("file")
+    if parsed.get("figure"):
+        kind = EvidenceKind.FIGURE
+    elif parsed.get("table"):
+        kind = EvidenceKind.TABLE
+    elif source_path:
+        extension = Path(source_path).suffix.lower()
+        kind = (
+            EvidenceKind.DATA
+            if extension in {".csv", ".xlsx", ".xls"}
+            else EvidenceKind.CODE
+        )
+    else:
+        kind = EvidenceKind.TEXT
+    return Evidence(
+        kind=kind,
+        quote=quote[:5000],
+        citation=citation,
+        source_path=source_path,
+    )
+
+
+def _to_contract_verdict(
+    paper: Paper, verdict: Verdict, number: int
+) -> ClaimVerdict:
+    claim = next(
+        (item for item in paper.claims if item.claim_id == verdict.claim_id), None
+    )
+    if claim is None:
+        raise ValueError(
+            f"Verdict {verdict.claim_id!r} has no matching extracted claim"
+        )
+    from reviewer_ai.verification.textual_verifier import _source_citations
+
+    known_sources = _source_citations(paper)
+    claim_citation = ""
+    if claim.citation in known_sources:
+        claim_citation = claim.citation
+    if not claim_citation and claim.page is not None:
+        try:
+            traced = claim.trace_citation(paper.paper_id)
+        except ValueError:
+            traced = ""
+        if traced in known_sources:
+            claim_citation = traced
+    if not claim_citation and claim.page is not None:
+        for section in (claim.section, None):
+            try:
+                candidate = make_paper_citation(
+                    paper.paper_id, claim.page, section=section
+                )
+            except ValueError:
+                continue
+            if candidate in known_sources:
+                claim_citation = candidate
+                break
+
+    status_map = {
+        "verified": VerdictStatus.VERIFIED,
+        "failed": VerdictStatus.FAILED,
+        "inconclusive": VerdictStatus.INCONCLUSIVE,
+        "not_runnable": VerdictStatus.NOT_RUNNABLE,
+    }
+    status = status_map.get(verdict.status, VerdictStatus.CANNOT_BE_ASSESSED)
+    gaps = list(verdict.reporting_gaps)
+    evidence: List[Evidence] = []
+
+    if status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}:
+        validated_evidence = _source_evidence(paper, verdict)
+        if validated_evidence is None:
+            status = VerdictStatus.CANNOT_BE_ASSESSED
+            gaps.append(
+                ReportingGap(
+                    kind=GapKind.MISSING_EVIDENCE,
+                    description=(
+                        "The legacy finding did not contain a verbatim quote "
+                        "from its cited source and was downgraded."
+                    ),
+                )
+            )
+        else:
+            evidence.append(validated_evidence)
+
+    if status in {
+        VerdictStatus.CANNOT_BE_ASSESSED,
+        VerdictStatus.INCONCLUSIVE,
+        VerdictStatus.NOT_RUNNABLE,
+    } and not gaps:
+        gaps.append(
+            ReportingGap(
+                kind=GapKind.MISSING_EVIDENCE,
+                description="No usable source-backed evidence was available.",
+            )
+        )
+
+    return ClaimVerdict(
+        claim_id=claim.claim_id,
+        number=number,
+        claim=claim.text,
+        claim_citation=claim_citation or None,
+        status=status,
+        evidence=evidence,
+        reporting_gaps=gaps,
+        confidence=verdict.confidence,
+        notes=verdict.notes,
+    )
+
+
+def _unique_gaps(gaps: List[ReportingGap]) -> List[ReportingGap]:
+    unique: dict[tuple, ReportingGap] = {}
+    for gap in gaps:
+        unique[(gap.kind, gap.description, gap.citation)] = gap
+    return list(unique.values())
+
+
+def _build_dossier(paper: Paper) -> PaperDossier:
+    claim_verdicts = [verdict for verdict in paper.verdicts if verdict.claim_id]
+    verdicts = [
+        _to_contract_verdict(paper, verdict, number)
+        for number, verdict in enumerate(claim_verdicts, start=1)
+    ]
+    audit = audit_paper_sources(paper.path)
+    gaps = _unique_gaps(
+        [
+            *audit.reporting_gaps,
+            *paper.reporting_gaps,
+            *(gap for verdict in verdicts for gap in verdict.reporting_gaps),
+        ]
+    )
+    problem_kinds = {
+        GapKind.UNPARSEABLE_TABLE,
+        GapKind.UNRUNNABLE_CODE,
+        GapKind.CONTRADICTORY_SOURCES,
+        GapKind.TRUNCATED_TEXT,
+    }
+    documented = [gap for gap in gaps if gap.kind in problem_kinds]
+    missing = [gap for gap in gaps if gap.kind not in problem_kinds]
+    recommendation, confidence = derive_recommendation(
+        verdicts, has_reporting_gaps=bool(gaps)
+    )
+
+    data_code_verdicts = [
+        verdict
+        for verdict in paper.verdicts
+        if verdict.channel in {"data", "code"}
+    ]
+    if any(verdict.status == "failed" for verdict in data_code_verdicts):
+        data_code_check = DataCodeStatus.FAILED
+    elif data_code_verdicts and all(
+        verdict.status == "verified" for verdict in data_code_verdicts
+    ):
+        data_code_check = DataCodeStatus.VERIFIED
+    else:
+        data_code_check = DataCodeStatus.CANNOT_BE_ASSESSED
+
+    questions = list(
+        dict.fromkeys(
+            f"Please provide or clarify: {gap.description}" for gap in missing
+        )
+    )
+    return PaperDossier(
+        paper_id=paper.paper_id,
+        summary=summarize_verdicts(verdicts),
+        verdicts=verdicts,
+        reporting_gaps=gaps,
+        documented_problems=documented,
+        missing_information=missing,
+        questions_for_authors=questions,
+        recommendation=recommendation,
+        recommendation_confidence=confidence,
+        data_code_check=data_code_check,
+    )
+
+
+def _render_dossier(paper: Paper, dossier: PaperDossier) -> str:
+    status_labels = {
+        VerdictStatus.VERIFIED: "Verified",
+        VerdictStatus.FAILED: "Contradicted",
+        VerdictStatus.CANNOT_BE_ASSESSED: "Cannot be assessed",
+        VerdictStatus.INCONCLUSIVE: "Cannot be assessed",
+        VerdictStatus.NOT_RUNNABLE: "Cannot be assessed",
+    }
+    lines = [
+        f"# Dossier de revisión: {paper.paper_id}",
+        "",
+        f"**Paper ID:** {paper.paper_id}",
+        "",
+        "## Summary",
+        "",
+        dossier.summary,
+        "",
+        "## Main claims and evidence check",
+        "",
+    ]
+    if dossier.verdicts:
+        for verdict in dossier.verdicts:
+            lines.append(
+                f"{verdict.number}. **{verdict.claim_id} — "
+                f"{status_labels[verdict.status]}**: {verdict.claim}"
+                + (
+                    f" {verdict.claim_citation}"
+                    if verdict.claim_citation
+                    else " (source location unavailable)"
+                )
+            )
+            for item in verdict.evidence:
+                lines.append(f"   - Evidence: “{item.quote}” {item.citation}")
+            if verdict.notes:
+                lines.append(f"   - Notes: {verdict.notes}")
+            lines.append(f"   - Confidence: {verdict.confidence:.2f}")
+            lines.append("")
+    else:
+        lines.extend(["No claims could be assessed.", ""])
+
+    check_labels = {
+        DataCodeStatus.VERIFIED: "Verified",
+        DataCodeStatus.FAILED: "Failed",
+        DataCodeStatus.CANNOT_BE_ASSESSED: "Cannot be assessed",
+    }
+    verified_count = sum(verdict.status == "verified" for verdict in paper.verdicts)
+    failed_count = sum(verdict.status == "failed" for verdict in paper.verdicts)
+    not_runnable_count = sum(
+        verdict.status == "not_runnable" for verdict in paper.verdicts
+    )
+    inconclusive_count = sum(
+        verdict.status == "inconclusive" for verdict in paper.verdicts
+    )
+    lines.extend(
+        [
+            "## Data and code check",
+            "",
+            check_labels[dossier.data_code_check],
+            f"- **Claims verificadas:** {verified_count}",
+            f"- **Claims fallidas:** {failed_count}",
+            f"- **Claims no ejecutables:** {not_runnable_count}",
+            f"- **Inconclusivas:** {inconclusive_count}",
+            "",
+            "## Documented reporting problems",
+            "",
+        ]
+    )
+    lines.extend(
+        f"- {gap.description}" + (f" {gap.citation}" if gap.citation else "")
+        for gap in dossier.documented_problems
+    )
+    if not dossier.documented_problems:
+        lines.append("- None identified.")
+    lines.extend(["", "## Missing information", ""])
+    lines.extend(
+        f"- {gap.description}" + (f" {gap.citation}" if gap.citation else "")
+        for gap in dossier.missing_information
+    )
+    if not dossier.missing_information:
+        lines.append("- None identified.")
+    lines.extend(["", "## Questions for the authors", ""])
+    lines.extend(f"- {question}" for question in dossier.questions_for_authors)
+    if not dossier.questions_for_authors:
+        lines.append("- None.")
+    lines.extend(
+        [
+            "",
+            "## Recommendation",
+            "",
+            f"**{dossier.recommendation.value}** "
+            f"(confidence: {dossier.recommendation_confidence:.2f})",
+            "",
+        ]
+    )
+    return "\n".join(lines)
 
 
 def write_dossier(paper: Paper, output_dir: Path) -> Dict[str, Path]:
-    """Write the dossier for a single paper as Markdown and JSON.
-
-    Returns a dict with paths to the written files.
-    """
-    # Ensure output directory exists
+    """Validate a hackathon dossier before writing Markdown and JSON."""
     output_dir.mkdir(parents=True, exist_ok=True)
-
     md_path = output_dir / f"{paper.paper_id}.md"
     json_path = output_dir / f"{paper.paper_id}.json"
 
-    # --- Build Markdown content ---
-    md_lines: list[str] = []
-
-    # Header
-    md_lines.append(f"# Dossier de revisión: {paper.paper_id}")
-    md_lines.append("")
-    md_lines.append(f"**Paper ID:** {paper.paper_id}")
-    md_lines.append(f"**Ruta:** {paper.path}")
-    md_lines.append("")
-
-    # Paper metadata (from sources.csv if available)
-    md_lines.append("## Metadatos del paper")
-    md_lines.append(f"- **PDF:** {paper.pdf_path.name}")
-    md_lines.append(f"- **Archivos de datos:** {', '.join(p.name for p in paper.data_files)}")
-    md_lines.append(f"- **Archivos de código:** {', '.join(p.name for p in paper.code_files)}")
-    md_lines.append(f"- **Suplementos:** {', '.join(p.name for p in paper.supplementary)}")
-    md_lines.append("")
-
-    # Claims and verdicts
-    md_lines.append("## Afirmaciones (claims) y veredictos")
-    md_lines.append("")
-
-    if paper.verdicts:
-        for v in paper.verdicts:
-            status_label = {
-                "verified": "✓ VERIFIED",
-                "failed": "✗ FAILED",
-                # The data channel reports "inconclusive" when nothing could
-                # be compared; the presentation layer renders that as
-                # "Cannot be assessed".
-                "inconclusive": "? Cannot be assessed",
-                "not_runnable": "≀ NOT RUNNABLE",
-            }.get(v.status, v.status)
-            citation = v.citation or "[paper_id | ...]"
-            md_lines.append(f"- **{status_label}** — {citation}")
-            md_lines.append(f"  - *Evidencia*: {v.evidence.text[:120]}...")
-            md_lines.append(f"  - *Confianza*: {v.confidence:.2f}")
-            if v.notes:
-                md_lines.append(f"  - *Notas*: {v.notes}")
-    else:
-        md_lines.append("No claims were verified or no verdicts available.")
-    md_lines.append("")
-
-    # Data & code verification summary
-    md_lines.append("## Verificación de datos y código")
-    md_lines.append("")
-    verified_count = sum(1 for v in paper.verdicts if v.status == "verified")
-    failed_count = sum(1 for v in paper.verdicts if v.status == "failed")
-    not_runnable_count = sum(1 for v in paper.verdicts if v.status == "not_runnable")
-    # Assigned first: nested same-quote f-strings are Python 3.12+ only.
-    inconclusive_count = sum(1 for v in paper.verdicts if v.status == "inconclusive")
-    md_lines.append(f"- **Claims verificadas:** {verified_count}")
-    md_lines.append(f"- **Claims fallidas:** {failed_count}")
-    md_lines.append(f"- **Claims no ejecutables:** {not_runnable_count}")
-    md_lines.append(f"- **Inconclusivas:** {inconclusive_count}")
-    md_lines.append("")
-
-    # Overall assessment
-    md_lines.append("## Evaluación general")
-    md_lines.append("")
-    if not paper.verdicts:
-        md_lines.append("No se pudieron generar veredictos para este paper.")
-    elif all(v.status == "verified" for v in paper.verdicts):
-        md_lines.append("Todas las afirmaciones principales del paper están respaldadas por la evidencia.")
-    elif all(v.status in ("failed", "not_runnable") for v in paper.verdicts):
-        md_lines.append("Ninguna afirmación principal pudo ser verificada. Revisar la sección de notas por causa.")
-    else:
-        md_lines.append("Hallazgos mixtos: algunas afirmaciones están verificadas, otras no.")
-    md_lines.append("")
-
-    # Footer / tracing
-    md_lines.append("---")
-    md_lines.append("*Generado automáticamente por el sistema AI Reviewer AI.*")
-    md_lines.append(f"*Fecha: {__import__('datetime').datetime.now().isoformat()}*")
-
-    # Write Markdown
-    md_path.write_text("\n".join(md_lines), encoding="utf-8")
-
-    # --- Build JSON content ---
-    verdicts_dict = []
-    for v in paper.verdicts:
-        verdicts_dict.append({
-            "status": v.status,
-            "confidence": v.confidence,
-            "evidence": {
-                "source": v.evidence.source,
-                "text": v.evidence.text,
-                "location": v.evidence.location,
-            },
-            "citation": v.citation,
-            "notes": v.notes,
-        })
-
-    collection_meta = {}
-    if paper.metadata:
-        collection_meta = paper.metadata
-
-    json_data = {
-        "paper_id": paper.paper_id,
-        "pdf_path": str(paper.pdf_path),
-        "data_files": [str(p) for p in paper.data_files],
-        "code_files": [str(p) for p in paper.code_files],
-        "supplementary": [str(p) for p in paper.supplementary],
-        "total_claims": len(paper.claims),
-        "total_verdicts": len(paper.verdicts),
-        "verified": verified_count,
-        "failed": failed_count,
-        "inconclusive": inconclusive_count,
-        "not_runnable": not_runnable_count,
-        "verdicts": verdicts_dict,
-        "metadata": collection_meta,
-    }
-
-    json_path.write_text(json.dumps(json_data, ensure_ascii=False, indent=2), encoding="utf-8")
-
+    dossier = _build_dossier(paper)
+    payload = dossier.model_dump(mode="json")
+    validated = PaperDossier.model_validate(payload)
+    md_path.write_text(_render_dossier(paper, validated), encoding="utf-8")
+    json_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return {"markdown": md_path, "json": json_path}

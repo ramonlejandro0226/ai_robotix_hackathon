@@ -145,6 +145,19 @@ class GapKind(str, Enum):
     OTHER = "other"
 
 
+class Recommendation(str, Enum):
+    ACCEPT = "Accept"
+    MINOR_REVISION = "Minor revision"
+    MAJOR_REVISION = "Major revision"
+    REJECT = "Reject"
+
+
+class DataCodeStatus(str, Enum):
+    VERIFIED = "verified"
+    FAILED = "failed"
+    CANNOT_BE_ASSESSED = "cannot_be_assessed"
+
+
 class ExecutionStatus(str, Enum):
     OK = "ok"
     ERROR = "error"
@@ -208,7 +221,9 @@ class ClaimVerdict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     claim_id: str = Field(min_length=1, max_length=64)
+    number: int | None = Field(default=None, ge=1)
     claim: str = Field(min_length=1, max_length=2_000)
+    claim_citation: str | None = None
     status: VerdictStatus
     evidence: list[Evidence] = Field(default_factory=list)
     reporting_gaps: list[ReportingGap] = Field(default_factory=list)
@@ -219,6 +234,15 @@ class ClaimVerdict(BaseModel):
     @classmethod
     def _text_must_have_content(cls, value: str) -> str:
         return _require_non_blank(value, "claim field")
+
+    @field_validator("claim_citation")
+    @classmethod
+    def _claim_citation_must_match_contract(
+        cls, value: str | None
+    ) -> str | None:
+        if value is None:
+            return None
+        return _require_citation(value)
 
     @model_validator(mode="after")
     def _status_must_be_coherent(self) -> "ClaimVerdict":
@@ -255,6 +279,14 @@ class PaperDossier(BaseModel):
     summary: str
     verdicts: list[ClaimVerdict] = Field(default_factory=list)
     reporting_gaps: list[ReportingGap] = Field(default_factory=list)
+    documented_problems: list[ReportingGap] = Field(default_factory=list)
+    missing_information: list[ReportingGap] = Field(default_factory=list)
+    questions_for_authors: list[str] = Field(default_factory=list)
+    recommendation: Recommendation = Recommendation.MAJOR_REVISION
+    recommendation_confidence: float = Field(
+        default=0.0, ge=0.0, le=1.0, allow_inf_nan=False
+    )
+    data_code_check: DataCodeStatus = DataCodeStatus.CANNOT_BE_ASSESSED
 
     @field_validator("paper_id")
     @classmethod
@@ -265,6 +297,34 @@ class PaperDossier(BaseModel):
     @classmethod
     def _summary_contract(cls, value: str) -> str:
         return _validate_summary_text(value, "summary")
+
+    @field_validator("questions_for_authors")
+    @classmethod
+    def _questions_must_have_content(cls, values: list[str]) -> list[str]:
+        for question in values:
+            _require_non_blank(question, "question for authors")
+        return values
+
+    @model_validator(mode="after")
+    def _gap_channels_must_be_disjoint(self) -> "PaperDossier":
+        documented = {
+            (gap.kind, gap.description, gap.citation)
+            for gap in self.documented_problems
+        }
+        missing = {
+            (gap.kind, gap.description, gap.citation)
+            for gap in self.missing_information
+        }
+        if documented & missing:
+            raise ValueError(
+                "documented problems and missing information must be disjoint"
+            )
+        numbers = [verdict.number for verdict in self.verdicts]
+        if any(number is not None for number in numbers):
+            expected = list(range(1, len(numbers) + 1))
+            if numbers != expected:
+                raise ValueError("numbered claims must use consecutive dossier order")
+        return self
 
     @property
     def gaps_from_verdicts(self) -> list[ReportingGap]:
@@ -282,6 +342,11 @@ class CollectionSummary(BaseModel):
     counts: dict[VerdictStatus, int] = Field(default_factory=dict)
     by_paper: dict[str, dict[VerdictStatus, int]] = Field(default_factory=dict)
     reporting_gaps: list[ReportingGap] = Field(default_factory=list)
+    documented_problems: list[ReportingGap] = Field(default_factory=list)
+    missing_information: list[ReportingGap] = Field(default_factory=list)
+    conflicting_findings: list[str] = Field(default_factory=list)
+    shared_data: list[str] = Field(default_factory=list)
+    additional_evidence_needed: list[str] = Field(default_factory=list)
 
     @field_validator("overview")
     @classmethod
@@ -311,6 +376,34 @@ class CollectionSummary(BaseModel):
                     f"by_paper counts add up to {per_paper_total} but "
                     f"total_claims is {self.total_claims}"
                 )
+
+        documented = {
+            (gap.kind, gap.description, gap.citation)
+            for gap in self.documented_problems
+        }
+        missing = {
+            (gap.kind, gap.description, gap.citation)
+            for gap in self.missing_information
+        }
+        if documented & missing:
+            raise ValueError(
+                "documented problems and missing information must be disjoint"
+            )
+
+        for field_name in (
+            "conflicting_findings",
+            "shared_data",
+            "additional_evidence_needed",
+        ):
+            for statement in getattr(self, field_name):
+                _require_non_blank(statement, field_name)
+                citations = list(CITATION_RE.finditer(statement))
+                if not citations:
+                    raise ValueError(
+                        f"each {field_name} statement must include a canonical citation"
+                    )
+                for citation in citations:
+                    _require_citation(citation.group(0))
 
         return self
 

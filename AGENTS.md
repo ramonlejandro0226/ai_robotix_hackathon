@@ -5,7 +5,7 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 181 tests must pass |
+| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 191 tests must pass |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
 | `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs API key and configured model IDs) |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
@@ -28,10 +28,11 @@
 
 - Phase 1 validation functions and adversarial tests are implemented.
 - Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented.
-- Phase 3 now retrieves page/section chunks with configured embeddings and a local fallback; positive/negative textual verdicts require an exact quote and a citation found in extracted, existing sources. Figures/tables are accepted only when extracted from the actual PDF.
+- Phases 1–3 are implemented: validation, legacy fixes, and page/section retrieval with citations checked against extracted, existing sources. Positive/negative textual verdicts require an exact quote; figures/tables are accepted only when extracted from the actual PDF.
+- Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, and evidence needed.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
-- Phases 3–5 remain: end-to-end evidence retrieval/sanitization, validated hackathon dossiers and collection analysis, and complete offline/mock CLI mode.
+- Phase 5 remains: complete offline/mock CLI mode and validation on the five practice-paper directories. Python 3.10+ and clean dependency installation have not yet been verified.
 - `.env` is ignored by Git. Never put API keys in tracked files.
 
 ## Core Architecture
@@ -40,6 +41,7 @@
 - **Ingest** (`reviewer_ai/ingest/`): PDF text/tables/figures (pdfplumber), CSV/XLSX data (pandas), code files (.py/.R/.ipynb); `.rda`/`.Rd` auto-classified as `not_runnable`
 - **Verification** (`reviewer_ai/verification/`): Claim extraction (LLM JSONL), textual evidence matching (embeddings + LLM re-ranking), sandbox code execution (30s subprocess timeout)
 - **Output** (`reviewer_ai/output/`): Per-paper Markdown + JSON dossiers; aggregated collection summary Markdown + JSON
+- **Contracts** (`src/ai_reviewer/contracts.py`): Canonical Pydantic schema for dossiers, collection summaries, evidence, gaps, and recommendations; writers validate before saving.
 - **Citations** (`reviewer_ai/core/citations.py`): Format `[paper_id | pág. X, sección Y, Figura/Tabla Z]` or `[paper_id | archivo:línea]`. Every `Verdict` and `Evidence` carries this citation.
 
 ## Adversarial TDD Workflow (current build order)

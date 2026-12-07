@@ -23,6 +23,7 @@ from .contracts import (
     MAX_SUMMARY_WORDS,
     CITATION_RE,
     ClaimVerdict,
+    Recommendation,
     Evidence,
     EvidenceKind,
     ExecutionResult,
@@ -475,7 +476,48 @@ def summarize_verdicts(verdicts: Sequence[ClaimVerdict]) -> str:
         parts.append(f"{status.value}: {count}.")
 
     text = " ".join(parts)
-    words = re.findall(r"[^\s_]+", text)
+    words = re.findall(r"[^\W_]+", text, re.UNICODE)
     if len(words) > MAX_SUMMARY_WORDS:
-        text = " ".join(words[:MAX_SUMMARY_WORDS])
+        counts_text = " ".join(
+            f"{status.value}: {count}."
+            for status, count in sorted(counts.items(), key=lambda item: item[0].value)
+        )
+        text = f"Reviewed {len(verdicts)} claims. {counts_text}"
+        while count_words(text) > MAX_SUMMARY_WORDS:
+            text = text.rsplit(" ", 1)[0]
     return text
+
+
+def derive_recommendation(
+    verdicts: Sequence[ClaimVerdict], *, has_reporting_gaps: bool = False
+) -> tuple[Recommendation, float]:
+    """Derive a deterministic recommendation and mean claim confidence.
+
+    Rules: no claims or any unassessed claim => Major revision; at least half
+    failed => Reject; any remaining failed claim => Major revision; unresolved
+    verdicts or reporting gaps => Minor revision; otherwise Accept.
+    """
+    if not verdicts:
+        return Recommendation.MAJOR_REVISION, 0.0
+
+    failed = sum(verdict.status is VerdictStatus.FAILED for verdict in verdicts)
+    unassessed = any(
+        verdict.status
+        in {
+            VerdictStatus.CANNOT_BE_ASSESSED,
+            VerdictStatus.INCONCLUSIVE,
+            VerdictStatus.NOT_RUNNABLE,
+        }
+        for verdict in verdicts
+    )
+    if failed / len(verdicts) >= 0.5:
+        recommendation = Recommendation.REJECT
+    elif failed or unassessed:
+        recommendation = Recommendation.MAJOR_REVISION
+    elif has_reporting_gaps:
+        recommendation = Recommendation.MINOR_REVISION
+    else:
+        recommendation = Recommendation.ACCEPT
+
+    confidence = sum(verdict.confidence for verdict in verdicts) / len(verdicts)
+    return recommendation, confidence

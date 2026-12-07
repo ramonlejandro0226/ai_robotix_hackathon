@@ -577,6 +577,13 @@ def test_run_full_review_end_to_end(tmp_path: Path) -> None:
 def test_write_collection_summary_single_percent(tmp_path: Path) -> None:
     paper = Paper(paper_id="01_Test", path=tmp_path, pdf_path=tmp_path / "paper.pdf")
     paper.claims.append(Claim(claim_id="C-01", text="Some claim.", page=1))
+    pdf = pymupdf.open()
+    pdf_page = pdf.new_page()
+    pdf_page.insert_text((72, 72), "ok")
+    pdf.save(str(paper.pdf_path))
+    pdf.close()
+    paper.raw_text = "\n--- PAGE 1 ---\nok\n"
+    paper.pdf_page_numbers = [1]
     paper.verdicts.append(
         Verdict(
             status="verified",
@@ -604,6 +611,13 @@ def test_write_collection_summary_single_percent(tmp_path: Path) -> None:
 
 def test_write_dossier_renders_inconclusive_count_as_number(tmp_path: Path) -> None:
     paper = Paper(paper_id="02_Test", path=tmp_path, pdf_path=tmp_path / "paper.pdf")
+    paper.claims.append(
+        Claim(
+            claim_id="C-01",
+            text="A claim that needs additional evidence.",
+            page=1,
+        )
+    )
     paper.verdicts.append(
         Verdict(
             status="inconclusive",
@@ -612,6 +626,7 @@ def test_write_dossier_renders_inconclusive_count_as_number(tmp_path: Path) -> N
             ),
             citation="[02_Test | pág. 1]",
             notes="nothing to compare",
+            claim_id="C-01",
         )
     )
 

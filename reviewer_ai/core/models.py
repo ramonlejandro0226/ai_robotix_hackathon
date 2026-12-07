@@ -102,6 +102,7 @@ class Paper:
     pdf_page_numbers: List[int] = field(default_factory=list)
     pdf_tables: List[Dict[str, Any]] = field(default_factory=list)
     pdf_figures: List[Dict[str, Any]] = field(default_factory=list)
+    reporting_gaps: List[Any] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)  # source URLs, checksums, etc.
 
 

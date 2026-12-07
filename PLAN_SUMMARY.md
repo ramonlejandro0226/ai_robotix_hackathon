@@ -1,6 +1,6 @@
 # AI Scientific Paper Reviewer - Plan Summary
 
-## Project Status: Phase 2 completed; Phases 3–5 remain
+## Project Status: Phases 1–4 completed; Phase 5 remains
 
 The original baseline notes below document initial project setup and are not
 proof that the hackathon's full end-to-end criteria are complete. The current
@@ -211,9 +211,18 @@ Implementadas las 8 funciones de `src/ai_reviewer/validation.py` en el orden del
 
 **Bloqueo documentado:** el loop agentic configurable de datos/código no es seguro de generalizar todavía. El formato de claims no declara con precisión qué script, columnas, unidades ni transformación respaldan cada número; promediar columnas arbitrarias puede crear falsos `verified`. Se mantiene el chequeo determinista existente y se avanzará a la capa de contratos/salidas sin fingir que ese loop está hecho.
 
-### Pendiente (Fases 4–5)
+### Fase 4 — contratos, dossiers y resumen de colección ✅
 
-- Contratos/dossiers del hackathon ampliados, recomendación determinista y resumen de colección con conflictos, datos compartidos y evidencia faltante.
-- Validar todos los modelos Pydantic antes de escribir resultados y renderizar hallazgos con los estados requeridos.
-- `--offline`, prueba de pipeline real con LLM mockeado y validación de outputs en las cinco carpetas de práctica.
-- Validar en Python 3.10+ y restaurar dependencias desde `requirements.txt`; no ejecutar la tubería con API real sin claves configuradas.
+- Ampliados los contratos Pydantic para claims numerados, citas de origen, estado de datos/código, preguntas a autores, separación entre problemas documentados e información faltante, recomendación/confianza y afirmaciones de colección.
+- Los escritores validan `PaperDossier` y `CollectionSummary` antes de guardar MD/JSON. El renderer presenta `failed` como `Contradicted` y degrada positivos legacy sin cita/evidencia literal a `Cannot be assessed`.
+- La recomendación se deriva de reglas deterministas en `derive_recommendation()`; resumen colectivo detecta veredictos contrapuestos y datos compartidos por hash/nombre desde `sources.csv`, y cita afirmaciones globales.
+- Se añadieron tests de contratos y salidas, y se ajustó el test legacy para el descarte de claims vacíos.
+- Verificación final de fase: `python3 -m pytest -m "not tdd_red" -q` → **191 passed**; `python3 -m pytest -m adversarial -q` → **11 passed**; `git diff --check` limpio.
+
+**Pendiente explícito:** el loop agentic configurable de datos/código sigue bloqueado por la falta de relaciones fiables claim→script/columnas/unidades/transformación. La verificación conservadora existente no debe interpretarse como dicho loop.
+
+### Pendiente (Fase 5)
+
+- Implementar `--offline` para completar el pipeline sin claves y asegurar que `test_pipeline.py` valida el pipeline con LLM mockeado.
+- Ejecutar la CLI en modo offline/mock sobre las cinco carpetas y revisar los outputs (sin citas inventadas ni `Verified` sin evidencia).
+- Verificar compatibilidad Python 3.10+ y una instalación limpia de `requirements.txt`; no ejecutar llamadas LLM reales sin claves configuradas.

@@ -1,175 +1,257 @@
-"""Write the collection-wide summary: Markdown + JSON aggregation of all paper dossiers."""
+"""Build a contract-validated collection summary."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Dict, List, Tuple
 
-from reviewer_ai.core.models import CollectionSummary, Paper, Verdict
 from reviewer_ai.core.citations import make_paper_citation
+from reviewer_ai.core.models import Paper
+from reviewer_ai.output.dossier_writer import _build_dossier
+from ai_reviewer.contracts import (
+    ClaimVerdict,
+    CollectionSummary,
+    GapKind,
+    VerdictStatus,
+)
 
 
-def write_collection_summary(papers: List[Paper], output_dir: Path) -> Dict[str, Path]:
-    """Write the global collection summary as Markdown and JSON.
+_DATA_MATERIAL_RE = re.compile(r"data|table|workbook|extract|dataset|processed", re.I)
 
-    Args:
-        papers: List of Paper objects that have been fully reviewed.
-        output_dir: Directory where to write the summary files.
 
-    Returns:
-        Dict with paths to the written files.
-    """
+def _citation_for_paper(
+    paper: Paper, verdicts: List[ClaimVerdict] | tuple = ()
+) -> str:
+    for verdict in verdicts:
+        if verdict.evidence:
+            return verdict.evidence[0].citation
+    for data_path in paper.data_files:
+        if data_path.suffix.lower() != ".csv" or not data_path.is_file():
+            continue
+        try:
+            relative = data_path.resolve().relative_to(paper.path.resolve()).as_posix()
+            first_data_line = next(
+                (
+                    (line_number, line)
+                    for line_number, line in enumerate(
+                        data_path.read_text(
+                            encoding="utf-8", errors="replace"
+                        ).splitlines(),
+                        start=1,
+                    )
+                    if line.strip()
+                ),
+                None,
+            )
+        except (OSError, ValueError):
+            continue
+        if first_data_line:
+            return make_paper_citation(
+                paper.paper_id,
+                file=relative,
+                line_number=first_data_line[0],
+            )
+    if paper.pdf_page_numbers:
+        return make_paper_citation(paper.paper_id, min(paper.pdf_page_numbers))
+    return ""
+
+
+def _conflicting_findings(
+    papers: List[Paper], dossiers: List
+) -> List[str]:
+    grouped: Dict[str, List[Tuple[Paper, ClaimVerdict]]] = {}
+    for paper, dossier in zip(papers, dossiers):
+        for verdict in dossier.verdicts:
+            key = " ".join(verdict.claim.casefold().split())
+            grouped.setdefault(key, []).append((paper, verdict))
+
+    conflicts = []
+    for findings in grouped.values():
+        statuses = {verdict.status for _paper, verdict in findings}
+        if not (
+            VerdictStatus.VERIFIED in statuses and VerdictStatus.FAILED in statuses
+        ):
+            continue
+        citations = []
+        for paper, verdict in findings:
+            if verdict.status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}:
+                citations.extend(item.citation for item in verdict.evidence)
+        if citations:
+            claim = findings[0][1].claim
+            unique_citations = list(dict.fromkeys(citations))
+            conflicts.append(
+                f"Conflicting outcomes for {claim!r}: "
+                + " versus ".join(unique_citations)
+            )
+    return conflicts
+
+
+def _shared_data(papers: List[Paper]) -> List[str]:
+    grouped: Dict[str, List[Tuple[Paper, dict]]] = {}
+    for paper in papers:
+        for entry in paper.metadata.get("source_manifest", []):
+            material = str(entry.get("material_type", ""))
+            if not _DATA_MATERIAL_RE.search(material):
+                continue
+            digest = str(entry.get("sha256", "")).strip().lower()
+            name = Path(str(entry.get("file", ""))).name.casefold()
+            key = "sha256:" + digest if digest else "name:" + name
+            if key not in {"sha256:", "name:"}:
+                grouped.setdefault(key, []).append((paper, entry))
+
+    findings = []
+    for identity, entries in grouped.items():
+        paper_ids = {paper.paper_id for paper, _entry in entries}
+        if len(paper_ids) < 2:
+            continue
+        citations = [
+            _citation_for_paper(paper)
+            for paper, _entry in entries
+            if _citation_for_paper(paper)
+        ]
+        if not citations:
+            continue
+        file_names = sorted(
+            {str(entry.get("file", "")) for _paper, entry in entries}
+        )
+        findings.append(
+            "Shared data source "
+            + ", ".join(file_names)
+            + f" ({identity}) appears in papers "
+            + ", ".join(sorted(paper_ids))
+            + ": "
+            + " ".join(dict.fromkeys(citations))
+        )
+    return findings
+
+
+def _additional_evidence_needed(papers: List[Paper], dossiers) -> List[str]:
+    statements = []
+    for paper, dossier in zip(papers, dossiers):
+        citation = _citation_for_paper(paper, dossier.verdicts)
+        if not citation:
+            continue
+        for gap in dossier.missing_information:
+            statements.append(f"{paper.paper_id}: {gap.description} {citation}")
+    return list(dict.fromkeys(statements))
+
+
+def _build_summary(papers: List[Paper]) -> CollectionSummary:
+    dossiers = [_build_dossier(paper) for paper in papers]
+    all_verdicts = [verdict for dossier in dossiers for verdict in dossier.verdicts]
+    statuses = list(VerdictStatus)
+    counts = {
+        status: sum(verdict.status is status for verdict in all_verdicts)
+        for status in statuses
+    }
+    by_paper = {
+        paper.paper_id: {
+            status: sum(verdict.status is status for verdict in dossier.verdicts)
+            for status in statuses
+        }
+        for paper, dossier in zip(papers, dossiers)
+    }
+    total_claims = len(all_verdicts)
+    all_gaps = [gap for dossier in dossiers for gap in dossier.reporting_gaps]
+    problem_kinds = {
+        GapKind.UNPARSEABLE_TABLE,
+        GapKind.UNRUNNABLE_CODE,
+        GapKind.CONTRADICTORY_SOURCES,
+        GapKind.TRUNCATED_TEXT,
+    }
+    summary = CollectionSummary(
+        overview=(
+            f"Reviewed {len(papers)} papers and {total_claims} claims. "
+            f"Verified: {counts[VerdictStatus.VERIFIED]}; "
+            f"contradicted: {counts[VerdictStatus.FAILED]}; "
+            f"cannot be assessed: "
+            f"{counts[VerdictStatus.CANNOT_BE_ASSESSED] + counts[VerdictStatus.INCONCLUSIVE] + counts[VerdictStatus.NOT_RUNNABLE]}."
+        ),
+        total_papers=len(papers),
+        total_claims=total_claims,
+        counts=counts,
+        by_paper=by_paper,
+        reporting_gaps=all_gaps,
+        documented_problems=[
+            gap for gap in all_gaps if gap.kind in problem_kinds
+        ],
+        missing_information=[
+            gap for gap in all_gaps if gap.kind not in problem_kinds
+        ],
+        conflicting_findings=_conflicting_findings(papers, dossiers),
+        shared_data=_shared_data(papers),
+        additional_evidence_needed=_additional_evidence_needed(papers, dossiers),
+    )
+    return CollectionSummary.model_validate(summary.model_dump(mode="json"))
+
+
+def _render_summary(summary: CollectionSummary) -> str:
+    total = summary.total_claims
+    lines = [
+        "# Collection summary",
+        "",
+        f"**Total de papers revisados:** {summary.total_papers}",
+        f"**Total de afirmaciones (claims):** {summary.total_claims}",
+        "",
+        summary.overview,
+        "",
+        "## Overall findings",
+        "",
+    ]
+    for status in VerdictStatus:
+        rendered = (
+            summary.counts.get(status, 0) / total * 100 if total else 0.0
+        )
+        lines.append(
+            f"- **{status.value}:** {summary.counts.get(status, 0)} "
+            f"({rendered:.1f}%)"
+        )
+
+    lines.extend(["", "## Conflicting findings", ""])
+    lines.extend(f"- {item}" for item in summary.conflicting_findings)
+    if not summary.conflicting_findings:
+        lines.append("- None identified.")
+    lines.extend(["", "## Documented reporting problems", ""])
+    lines.extend(
+        f"- {gap.description}" + (f" {gap.citation}" if gap.citation else "")
+        for gap in summary.documented_problems
+    )
+    if not summary.documented_problems:
+        lines.append("- None identified.")
+    lines.extend(["", "## Missing information", ""])
+    lines.extend(
+        f"- {gap.description}" + (f" {gap.citation}" if gap.citation else "")
+        for gap in summary.missing_information
+    )
+    if not summary.missing_information:
+        lines.append("- None identified.")
+    lines.extend(["", "## Studies sharing data", ""])
+    lines.extend(f"- {item}" for item in summary.shared_data)
+    if not summary.shared_data:
+        lines.append("- None identified.")
+    lines.extend(["", "## Additional evidence needed", ""])
+    lines.extend(f"- {item}" for item in summary.additional_evidence_needed)
+    if not summary.additional_evidence_needed:
+        lines.append("- None identified.")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def write_collection_summary(
+    papers: List[Paper], output_dir: Path
+) -> Dict[str, Path]:
+    """Validate the collection summary before writing Markdown and JSON."""
     output_dir.mkdir(parents=True, exist_ok=True)
-
     md_path = output_dir / "collection_summary.md"
     json_path = output_dir / "collection_summary.json"
 
-    # --- Aggregate statistics ---
-    total_papers = len(papers)
-    all_claims: List[Any] = []
-    all_verdicts: List[Verdict] = []
-
-    for p in papers:
-        all_claims.extend(p.claims)
-        all_verdicts.extend(p.verdicts)
-
-    total_claims = len(all_claims)
-    verified = sum(1 for v in all_verdicts if v.status == "verified")
-    failed = sum(1 for v in all_verdicts if v.status == "failed")
-    inconclusive = sum(1 for v in all_verdicts if v.status == "inconclusive")
-    not_runnable = sum(1 for v in all_verdicts if v.status == "not_runnable")
-
-    # By paper breakdown
-    by_paper: Dict[str, Dict[str, int]] = {}
-    for p in papers:
-        p_verified = sum(1 for v in p.verdicts if v.status == "verified")
-        p_failed = sum(1 for v in p.verdicts if v.status == "failed")
-        p_not_runnable = sum(1 for v in p.verdicts if v.status == "not_runnable")
-        p_inconclusive = sum(1 for v in p.verdicts if v.status == "inconclusive")
-        by_paper[p.paper_id] = {
-            "total": len(p.verdicts),
-            "verified": p_verified,
-            "failed": p_failed,
-            "inconclusive": p_inconclusive,
-            "not_runnable": p_not_runnable,
-        }
-
-    # Common failures (status reasons from not_runnable verdicts)
-    common_failures: List[str] = []
-    for v in all_verdicts:
-        if v.status == "not_runnable" and v.notes:
-            common_failures.append(v.notes)
-        if v.status == "failed" and v.evidence.text:
-            common_failures.append(v.evidence.text[:100])
-
-    # Execution stats from code verification
-    execution_stats: Dict[str, Any] = {
-        "total_code_files": sum(len(p.code_files) for p in papers),
-        "executed": sum(1 for v in all_verdicts if v.status == "verified"),
-        "failed": sum(1 for v in all_verdicts if v.status == "failed"),
-        "not_runnable": sum(1 for v in all_verdicts if v.status == "not_runnable"),
-    }
-
-    summary = CollectionSummary(
-        total_papers=total_papers,
-        total_claims=total_claims,
-        verified=verified,
-        failed=failed,
-        inconclusive=inconclusive,
-        not_runnable=not_runnable,
-        by_paper=by_paper,
-        common_failures=list(set(common_failures)),
-        execution_stats=execution_stats,
+    summary = _build_summary(papers)
+    payload = summary.model_dump(mode="json")
+    validated = CollectionSummary.model_validate(payload)
+    md_path.write_text(_render_summary(validated), encoding="utf-8")
+    json_path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-
-    # --- Build Markdown content ---
-    md_lines: list[str] = []
-
-    md_lines.append("# Resumen global de la colección de papers")
-    md_lines.append("")
-    md_lines.append(f"**Total de papers revisados:** {total_papers}")
-    md_lines.append(f"**Total de afirmaciones (claims):** {total_claims}")
-    md_lines.append("")
-
-    # Metrics table
-    md_lines.append("## Métricas generales")
-    md_lines.append("")
-    md_lines.append(f"- **Verificadas:** {verified} ({verified/total_claims*100:.1f}%)" if total_claims > 0 else "- **Verificadas:** 0 (0.0%)")
-    md_lines.append(f"- **Fallidas:** {failed} ({failed/total_claims*100:.1f}%)" if total_claims > 0 else "- **Fallidas:** 0 (0.0%)")
-    md_lines.append(f"- **Inconclusivas:** {inconclusive} ({inconclusive/total_claims*100:.1f}%)" if total_claims > 0 else "- **Inconclusivas:** 0 (0.0%)")
-    md_lines.append(f"- **No ejecutables:** {not_runnable} ({not_runnable/total_claims*100:.1f}%)" if total_claims > 0 else "- **No ejecutables:** 0 (0.0%)")
-    md_lines.append("")
-
-    # By paper breakdown
-    md_lines.append("## Desglose por paper")
-    md_lines.append("")
-    for pid, stats in by_paper.items():
-        md_lines.append(f"- **{pid}:** {stats['verified']} verified, {stats['failed']} failed, "
-                        f"{stats['not_runnable']} not_runnable, {stats['inconclusive']} inconclusive "
-                        f"({stats['total']} claims)")
-    md_lines.append("")
-
-    # Common failures
-    md_lines.append("## Fallos y problemas comunes")
-    md_lines.append("")
-    if common_failures:
-        for f in list(set(common_failures))[:10]:  # top 10 unique
-            md_lines.append(f"- {f}")
-    else:
-        md_lines.append("Ningún fallo común identificado.")
-    md_lines.append("")
-
-    # Code execution stats
-    md_lines.append("## Ejecución de código y datos")
-    md_lines.append("")
-    md_lines.append(f"- **Archivos de código ejecutados:** {execution_stats['total_code_files']}")
-    md_lines.append(f"- **Ejecutados exitosamente:** {execution_stats['executed']}")
-    md_lines.append(f"- **Fallaron:** {execution_stats['failed']}")
-    md_lines.append(f"- **No fueron ejecutables:** {execution_stats['not_runnable']}")
-    md_lines.append("")
-
-    # Global assessment
-    md_lines.append("## Evaluación global")
-    md_lines.append("")
-    if verified == total_claims and total_claims > 0:
-        md_lines.append("Todas las afirmaciones de todos los papers están verificadas.")
-    elif verified == 0 and total_claims > 0:
-        md_lines.append("Ninguna afirmación fue verificada. Revisar las causas (faltante de datos, código no ejecutable, evidencia insuficiente).")
-    else:
-        md_lines.append(f"Hallazgos mixtos: {verified} de {total_claims} afirmaciones verificadas.")
-    md_lines.append("")
-
-    # Footer
-    md_lines.append("---")
-    md_lines.append("*Generado automáticamente por el sistema AI Reviewer AI.*")
-    md_lines.append(f"*Fecha: {__import__('datetime').datetime.now().isoformat()}*")
-
-    # Write Markdown
-    md_path.write_text("\n".join(md_lines), encoding="utf-8")
-
-    # --- Build JSON data ---
-    json_data = summary.to_dict()
-    # Add per-paper verdict summaries
-    papers_summary = []
-    for p in papers:
-        p_verified = sum(1 for v in p.verdicts if v.status == "verified")
-        p_failed = sum(1 for v in p.verdicts if v.status == "failed")
-        p_not_runnable = sum(1 for v in p.verdicts if v.status == "not_runnable")
-        p_inconclusive = sum(1 for v in p.verdicts if v.status == "inconclusive")
-        papers_summary.append({
-            "paper_id": p.paper_id,
-            "total_claims": len(p.claims),
-            "total_verdicts": len(p.verdicts),
-            "verified": p_verified,
-            "failed": p_failed,
-            "inconclusive": p_inconclusive,
-            "not_runnable": p_not_runnable,
-        })
-    json_data["by_paper"] = by_paper
-    json_data["papers_summary"] = papers_summary
-    json_data["common_failures"] = list(set(common_failures))
-
-    json_path.write_text(json.dumps(json_data, ensure_ascii=False, indent=2), encoding="utf-8")
-
     return {"markdown": md_path, "json": json_path}

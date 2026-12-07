@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import csv
 import shutil
 import tempfile
 from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any, Dict, List
 
 from reviewer_ai.config import settings
@@ -19,6 +21,7 @@ from reviewer_ai.verification.code_data_verifier import verify_data_against_clai
 from reviewer_ai.output.dossier_writer import write_dossier
 from reviewer_ai.output.summary_writer import write_collection_summary
 from reviewer_ai.llm.provider import chat_completion, get_embedding
+from ai_reviewer.contracts import GapKind, ReportingGap
 
 
 def run_full_review(
@@ -53,20 +56,25 @@ def run_full_review(
 
     # Read sources.csv if available for metadata
     sources_path = papers_path / "sources.csv"
-    sources_meta: Dict[str, dict] = {}
+    sources_meta: Dict[str, List[dict]] = {}
     if sources_path.is_file():
-        import csv
         with open(sources_path, "r", encoding="utf-8") as f:
             reader = csv.DictReader(f)
             for row in reader:
                 # row keys: file, material_type, source_url, description, sha256
                 fname = row.get("file", "")
                 if fname:
-                    sources_meta[fname] = {
+                    manifest_path = PurePosixPath(fname.replace("\\", "/"))
+                    if len(manifest_path.parts) < 2:
+                        continue
+                    paper_name = manifest_path.parts[0]
+                    sources_meta.setdefault(paper_name, []).append({
+                        "file": PurePosixPath(*manifest_path.parts[1:]).as_posix(),
+                        "material_type": row.get("material_type", ""),
                         "source_url": row.get("source_url", ""),
                         "description": row.get("description", ""),
                         "sha256": row.get("sha256", ""),
-                    }
+                    })
 
     # Iterate over subfolders (each is a paper)
     paper_folders = sorted([d for d in papers_path.iterdir() if d.is_dir()])
@@ -138,18 +146,27 @@ def run_full_review(
                             print(f"      ⚠️  No se pudo parsear suplemento {sf.name}: {e}")
             paper.supplementary_text = "\n".join(supp_texts)
 
-        # Load sources metadata if available
-        # The folder name may match the 'file' column in sources.csv (e.g. "01_Meigs_2008_Type_2_Diabetes")
+        # Attach file-level provenance from sources.csv to its paper.
         if paper_id in sources_meta:
-            paper.metadata = sources_meta[paper_id]
+            paper.metadata["source_manifest"] = sources_meta[paper_id]
 
         # ── Phase 2: Extracción de claims ──
         print(f"   Fase 2: Extrayendo claims...")
         try:
-            claims = extract_claims(paper, llm_provider, llm_model)
+            extraction_gaps: List[ReportingGap] = []
+            claims = extract_claims(
+                paper, llm_provider, llm_model, gaps=extraction_gaps
+            )
             paper.claims = claims
+            paper.reporting_gaps.extend(extraction_gaps)
         except Exception as e:
             print(f"   ❌ Error extrayendo claims: {e}")
+            paper.reporting_gaps.append(
+                ReportingGap(
+                    kind=GapKind.MISSING_EVIDENCE,
+                    description=f"Claim extraction failed: {str(e)[:400]}",
+                )
+            )
             # Continue with empty claims
 
         # ── Phase 3: Verificación textual ──
@@ -300,6 +317,8 @@ def _consolidate_verdicts(
             continue
         if v.status == "failed":
             base.status = "failed"
+            base.evidence = v.evidence
+            base.citation = v.citation
         elif v.status == "verified" and base.status == "verified":
             pass  # stays verified
         else:
