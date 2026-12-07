@@ -9,7 +9,12 @@ from pathlib import Path
 
 from reviewer_ai.config import settings
 from reviewer_ai.core.pipeline import run_full_review
-from reviewer_ai.output.summary_writer import write_collection_summary
+
+# Imported for backwards compatibility (callers/tests may patch it), but the
+# CLI deliberately does NOT call it: the pipeline writes the collection
+# summary exactly once (phase 6) and hands its paths back via
+# ``results["summary_paths"]``.
+from reviewer_ai.output.summary_writer import write_collection_summary  # noqa: F401
 
 
 def cli() -> None:
@@ -53,7 +58,8 @@ def _cmd_review(args: argparse.Namespace) -> None:
 
     # Override settings with CLI args if provided
     papers_dir = args.papers_dir
-    output_base = args.output if args.output else settings.output_path
+    # Always a Path: `str / "summary"` would raise TypeError.
+    output_base = Path(args.output) if args.output else settings.output_path
 
     print(f"🔍 Iniciando revisión de papers en: {papers_dir}")
     print(f"📁 Output base: {output_base}")
@@ -87,11 +93,12 @@ def _cmd_review(args: argparse.Namespace) -> None:
     print(f"  - Inconclusivas: {results['inconclusive']}")
     print(f"  - No ejecutables: {results['not_runnable']}")
 
-    # Write collection summary
-    summary_dir = output_base / "summary"
-    summary_info = write_collection_summary(results["papers"], summary_dir)
-    print(f"📄 Dossiers individuales: {results['total_papers']} archivos en {output_base / 'dossers'}")
-    print(f"📊 Resumen de colección escrito en: {summary_info['markdown']}")
+    # The collection summary was already written by the pipeline (phase 6);
+    # never write it a second time here -- just report the paths.
+    summary_paths = results.get("summary_paths") or {}
+    summary_md = summary_paths.get("markdown", "")
+    print(f"📄 Dossiers individuales: {results['total_papers']} archivos en {output_base / 'dossiers'}")
+    print(f"📊 Resumen de colección escrito en: {summary_md}")
 
     # Print a couple of examples
     if results["papers"]:

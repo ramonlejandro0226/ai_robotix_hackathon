@@ -6,7 +6,10 @@ the global ``settings`` object (``reviewer_ai.config``).
 
 from __future__ import annotations
 
+import hashlib
+import math
 import os
+import re
 from typing import Any, Dict, List, Optional
 
 import openai
@@ -29,6 +32,21 @@ def _validate_config(provider: str) -> None:
         raise ValueError(f"Unknown LLM provider: {provider}")
 
 
+def _merge_consecutive_roles(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Keep conversation roles while joining adjacent messages of the same role."""
+    merged: List[Dict[str, str]] = []
+    for message in messages:
+        role = message.get("role")
+        if role not in {"user", "assistant"}:
+            raise ValueError(f"Unsupported conversation role: {role}")
+        content = message.get("content", "")
+        if merged and merged[-1]["role"] == role:
+            merged[-1]["content"] += "\n" + content
+        else:
+            merged.append({"role": role, "content": content})
+    return merged
+
+
 # ---------------------------------------------------------------------------
 # Chat (generation) helpers
 # ---------------------------------------------------------------------------
@@ -43,9 +61,11 @@ def chat_completion(
     """Call the LLM chat completion API and return the text response."""
 
     _validate_config(provider)
+    if not model.strip():
+        raise ValueError(f"LLM_MODEL must be configured for provider {provider}")
 
     if provider == "openai":
-        response = openai.ChatCompletion.create(
+        response = openai.OpenAI().chat.completions.create(
             model=model,
             messages=messages,
             temperature=temperature,
@@ -54,34 +74,54 @@ def chat_completion(
         return response.choices[0].message.content or ""
 
     if provider == "anthropic":
-        # Anthropic uses a different message format: system + user/assistant
-        system_msg = ""
-        user_msg = ""
+        system_messages = []
+        conversation = []
         for m in messages:
             if m.get("role") == "system":
-                system_msg = m.get("content", "")
-            elif m.get("role") == "user":
-                user_msg += m.get("content", "") + "\n"
-            elif m.get("role") == "assistant":
-                user_msg += m.get("content", "") + "\n"
+                system_messages.append(m.get("content", ""))
+            else:
+                conversation.append(m)
+        if not conversation:
+            raise ValueError("Anthropic requires at least one user or assistant message")
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
         response = client.messages.create(
             model=model,
             max_tokens=max_tokens or 1000,
             temperature=temperature,
-            system=system_msg,
-            messages=[{"role": "user", "content": user_msg}],
+            system="\n".join(system_messages),
+            messages=_merge_consecutive_roles(conversation),
         )
-        # Return the last assistant message content
-        for block in response.content:
-            if block.type == "text":
-                return block.text
-        return ""
+        return "".join(
+            block.text for block in response.content if getattr(block, "type", None) == "text"
+        )
 
     if provider == "google":
         genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-        model = genai.GenerativeModel(model)
-        response = model.generate_content(messages[-1]["content"] if messages else "")
+        system_messages = []
+        contents = []
+        for message in messages:
+            role = message.get("role")
+            content = message.get("content", "")
+            if role == "system":
+                system_messages.append(content)
+            elif role == "user":
+                contents.append({"role": "user", "parts": [content]})
+            elif role == "assistant":
+                contents.append({"role": "model", "parts": [content]})
+            else:
+                raise ValueError(f"Unsupported conversation role: {role}")
+        if not contents:
+            raise ValueError("Google requires at least one user or assistant message")
+        generative_model = genai.GenerativeModel(
+            model,
+            system_instruction="\n".join(system_messages) or None,
+        )
+        generation_config: Dict[str, Any] = {"temperature": temperature}
+        if max_tokens is not None:
+            generation_config["max_output_tokens"] = max_tokens
+        response = generative_model.generate_content(
+            contents, generation_config=generation_config
+        )
         return response.text or ""
 
     raise ValueError(f"Unsupported provider: {provider}")
@@ -98,24 +138,38 @@ def get_embedding(
 ) -> List[float]:
     """Return an embedding vector for the given text."""
 
-    _validate_config(provider)
-
     if provider == "openai":
-        response = openai.Embedding.create(
+        _validate_config(provider)
+        if not model.strip():
+            raise ValueError("EMBEDDING_MODEL must be configured for provider openai")
+        response = openai.OpenAI().embeddings.create(
             model=model,
             input=text,
         )
         return response.data[0].embedding
 
     if provider == "anthropic":
-        # Anthropic embeddings via API
-        # Note: this is a placeholder; actual API may differ
-        raise NotImplementedError("Anthropic embeddings not yet implemented in this demo")
+        # Anthropic has no embeddings API. Use a deterministic local hashed
+        # bag-of-words vector so retrieval works without sending text elsewhere.
+        dimensions = 256
+        vector = [0.0] * dimensions
+        for token in re.findall(r"[^\W_]+", text.casefold(), flags=re.UNICODE):
+            index = int.from_bytes(
+                hashlib.sha256(token.encode("utf-8")).digest()[:4], "big"
+            ) % dimensions
+            vector[index] += 1.0
+        magnitude = math.sqrt(sum(value * value for value in vector))
+        if magnitude:
+            vector = [value / magnitude for value in vector]
+        return vector
 
     if provider == "google":
+        _validate_config(provider)
+        if not model.strip():
+            raise ValueError("EMBEDDING_MODEL must be configured for provider google")
         genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
         result = genai.embed_content(model=model, content=text)
-        return result["embedding"]  # type: ignore
+        return result["embedding"]
 
     raise ValueError(f"Embedding not supported for provider: {provider}")
 

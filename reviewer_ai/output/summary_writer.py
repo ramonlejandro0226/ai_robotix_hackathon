@@ -95,10 +95,10 @@ def write_collection_summary(papers: List[Paper], output_dir: Path) -> Dict[str,
     # Metrics table
     md_lines.append("## Métricas generales")
     md_lines.append("")
-    md_lines.append(f"- **Verificadas:** {verified} ({verified/total_claims*100:.1f}%%)" if total_claims > 0 else "- **Verificadas:** 0 (0.0%)")
-    md_lines.append(f"- **Fallidas:** {failed} ({failed/total_claims*100:.1f}%%)" if total_claims > 0 else "- **Fallidas:** 0 (0.0%)")
-    md_lines.append(f"- **Inconclusivas:** {inconclusive} ({inconclusive/total_claims*100:.1f}%%)" if total_claims > 0 else "- **Inconclusivas:** 0 (0.0%)")
-    md_lines.append(f"- **No ejecutables:** {not_runnable} ({not_runnable/total_claims*100:.1f}%%)" if total_claims > 0 else "- **No ejecutables:** 0 (0.0%)")
+    md_lines.append(f"- **Verificadas:** {verified} ({verified/total_claims*100:.1f}%)" if total_claims > 0 else "- **Verificadas:** 0 (0.0%)")
+    md_lines.append(f"- **Fallidas:** {failed} ({failed/total_claims*100:.1f}%)" if total_claims > 0 else "- **Fallidas:** 0 (0.0%)")
+    md_lines.append(f"- **Inconclusivas:** {inconclusive} ({inconclusive/total_claims*100:.1f}%)" if total_claims > 0 else "- **Inconclusivas:** 0 (0.0%)")
+    md_lines.append(f"- **No ejecutables:** {not_runnable} ({not_runnable/total_claims*100:.1f}%)" if total_claims > 0 else "- **No ejecutables:** 0 (0.0%)")
     md_lines.append("")
 
     # By paper breakdown

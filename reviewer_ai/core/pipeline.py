@@ -104,8 +104,8 @@ def run_full_review(
         code_dir = folder  # code can be at the root of the folder
         for cf in sorted(code_dir.rglob("*")):
             if cf.is_file():
-                ext = cf.suffix.lower()
-                if ext in {".py", ".R", ".ipynb"}:
+                ext = cf.suffix.lower()  # lowercased, so compare lowercased
+                if ext in {".py", ".r", ".ipynb"}:
                     try:
                         parsed = parse_code_file(cf)
                         if not parsed.not_runnable_reason:
@@ -118,9 +118,20 @@ def run_full_review(
         # ── Phase 1d: Supplementary files ──
         supp_dir = folder / "supplements"
         if supp_dir.is_dir():
+            supp_texts: List[str] = []
             for sf in sorted(supp_dir.iterdir()):
                 if sf.is_file():
                     paper.supplementary.append(sf)
+                    # Parse supplement PDFs into their OWN text field:
+                    # supplementary_text is never mixed into raw_text.
+                    if sf.suffix.lower() == ".pdf":
+                        try:
+                            supp_result = parse_pdf(sf)
+                            if supp_result.full_text.strip():
+                                supp_texts.append(supp_result.full_text)
+                        except Exception as e:
+                            print(f"      ⚠️  No se pudo parsear suplemento {sf.name}: {e}")
+            paper.supplementary_text = "\n".join(supp_texts)
 
         # Load sources metadata if available
         # The folder name may match the 'file' column in sources.csv (e.g. "01_Meigs_2008_Type_2_Diabetes")
@@ -141,6 +152,13 @@ def run_full_review(
         if paper.claims:
             try:
                 verdicts = verify_claims(paper, paper.claims, llm_provider, llm_model)
+                # verify_claims emits one verdict per claim, in claim order.
+                # Backfill claim_id positionally so the phase-4 consolidation
+                # can group textual verdicts with their claim even when the
+                # textual verifier did not set claim_id itself.
+                for idx, v in enumerate(verdicts):
+                    if not v.claim_id and idx < len(paper.claims):
+                        v.claim_id = paper.claims[idx].claim_id
                 paper.verdicts = verdicts
             except Exception as e:
                 print(f"   ❌ Error en verificación textual: {e}")
@@ -149,13 +167,21 @@ def run_full_review(
 
         # ── Phase 4: Verificación de datos y código ──
         print(f"   Fase 4: Verificación de datos y código...")
+        textual_verdicts: List[Verdict] = list(paper.verdicts)
+        data_verdicts: List[Verdict] = []
+        code_verdicts: List[Verdict] = []
         try:
             data_verdicts = verify_data_against_claims(paper, paper.claims)
-            code_verdicts = verify_code_execution(paper)
-            paper.verdicts.extend(data_verdicts)
-            paper.verdicts.extend(code_verdicts)
         except Exception as e:
-            print(f"   ❌ Error en verificación de datos/código: {e}")
+            print(f"   ❌ Error en verificación de datos: {e}")
+        try:
+            code_verdicts = verify_code_execution(paper, timeout=sandbox_timeout)
+        except Exception as e:
+            print(f"   ❌ Error en verificación de código: {e}")
+        # ONE consolidated verdict per claim (artefact verdicts pass through).
+        paper.verdicts = _consolidate_verdicts(
+            textual_verdicts, data_verdicts, code_verdicts
+        )
 
         papers.append(paper)
 
@@ -169,8 +195,17 @@ def run_full_review(
 
     # ── Phase 6: Resumen global de colección ──
     print("📊 Fase 6: Generando resumen de colección...")
+    # Written exactly ONCE, here; the CLI only prints these paths.
+    summary_paths: Dict[str, Path] = {
+        "markdown": summary_dir / "collection_summary.md",
+        "json": summary_dir / "collection_summary.json",
+    }
     try:
-        write_collection_summary(papers, summary_dir)
+        written = write_collection_summary(papers, summary_dir)
+        summary_paths = {
+            "markdown": Path(written["markdown"]),
+            "json": Path(written["json"]),
+        }
     except Exception as e:
         print(f"   ❌ Error generando resumen de colección: {e}")
 
@@ -201,4 +236,76 @@ def run_full_review(
         "inconclusive": inconclusive,
         "not_runnable": not_runnable,
         "papers": papers,
+        "summary_paths": summary_paths,
     }
+
+
+def _consolidate_verdicts(
+    textual_verdicts: List[Verdict],
+    data_verdicts: List[Verdict],
+    code_verdicts: List[Verdict],
+) -> List[Verdict]:
+    """Consolidate the three verification channels into ONE verdict per claim.
+
+    Deterministic rule, applied in this order:
+
+    * Verdicts are grouped by ``claim_id``.  Verdicts with ``claim_id == ""``
+      are artefact verdicts (e.g. one per code file): they pass through
+      unchanged and are emitted AFTER the claim verdicts, in input order
+      (textual, data, then code channel).
+    * The textual verdict is the base for its claim.
+    * data verdict ``failed`` -> consolidated status ``failed``.
+    * data verdict ``verified`` AND base ``verified`` -> stays ``verified``.
+    * any other data status (``inconclusive``, ``not_runnable``, or
+      ``verified`` when the base is not ``verified``) -> base status
+      unchanged; the data verdict's ``notes`` are appended to the base notes
+      prefixed with ``"data check: "`` (the same prefixed notes are appended
+      when the data channel overturns the base to ``failed``, so the reason
+      survives).
+    * If there is no textual verdict for a claim, the data verdict becomes
+      the claim's verdict (as-is).
+    * ``claim_id`` is kept on every consolidated verdict and
+      ``reporting_gaps`` are accumulated from all channels.
+
+    The base (textual) Verdict objects are updated in place.
+    """
+    bases: Dict[str, Verdict] = {}
+    order: List[str] = []
+    artefacts: List[Verdict] = []
+
+    for v in textual_verdicts:
+        if not v.claim_id:
+            artefacts.append(v)
+        elif v.claim_id not in bases:
+            bases[v.claim_id] = v
+            order.append(v.claim_id)
+        else:
+            bases[v.claim_id].reporting_gaps.extend(v.reporting_gaps)
+
+    for v in list(data_verdicts) + list(code_verdicts):
+        if not v.claim_id:
+            # Artefact verdicts (contract: code verdicts carry claim_id="").
+            artefacts.append(v)
+            continue
+        base = bases.get(v.claim_id)
+        if base is None:
+            # No textual verdict for this claim -> the data verdict IS it.
+            bases[v.claim_id] = v
+            order.append(v.claim_id)
+            continue
+        if v.status == "failed":
+            base.status = "failed"
+        elif v.status == "verified" and base.status == "verified":
+            pass  # stays verified
+        else:
+            pass  # inconclusive/other -> base status unchanged
+        if v.notes:
+            prefix_note = f"data check: {v.notes}"
+            base.notes = (
+                f"{base.notes} {prefix_note}" if base.notes else prefix_note
+            )
+        base.reporting_gaps.extend(v.reporting_gaps)
+
+    consolidated: List[Verdict] = [bases[claim_id] for claim_id in order]
+    consolidated.extend(artefacts)
+    return consolidated

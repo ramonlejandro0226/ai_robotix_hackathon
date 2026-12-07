@@ -1,6 +1,10 @@
 # AI Scientific Paper Reviewer - Plan Summary
 
-## Project Status: ✅ COMPLETE - Ready for Build Mode
+## Project Status: Phase 2 completed; Phases 3–5 remain
+
+The original baseline notes below document initial project setup and are not
+proof that the hackathon's full end-to-end criteria are complete. The current
+implementation status and remaining work are recorded in the build log.
 
 ### Overview
 Building a Python-based AI system for reviewing scientific article collections using LLM models and cloud embeddings. The system processes papers from `data/` directory, verifies if evidence supports claims, and generates traceable review dossiers.
@@ -159,4 +163,47 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 - Non-executable files (.rda, .Rd) automatically classified as `not_runnable`
 
 ---
-*Project generated in Plan Mode, verified in Build Mode. Ready for production use once API keys are configured.*
+
+## Build log (Fase 0 → actual)
+
+### Fase 1 — suite roja en verde ✅ (commit `3d2ff15`)
+
+Implementadas las 8 funciones de `src/ai_reviewer/validation.py` en el orden del docstring:
+
+| Función | Comportamiento clave |
+|---------|----------------------|
+| `audit_paper_sources` | Inventario real (PDF/código/datos) con `MISSING_CODE`/`MISSING_DATA`/`MISSING_EVIDENCE`; nunca inventa archivos |
+| `parse_data_table` | Compara nº de columnas por línea contra la cabecera → truncadas/desalineadas = `unparseable` + `UNPARSEABLE_TABLE` |
+| `run_sandboxed` | Copia el script a un temp dir (nunca ejecuta dentro de la carpeta del paper), timeout duro, `.rda`/`.Rd` → `not_runnable`, `Rscript` dinámico |
+| `assess_claim` | Contradicción → `FAILED` citando todas las piezas; solo soporte → `VERIFIED`; nada → `Cannot be assessed` con gaps y sin evidencia; citas fuera de `known_citations` → gap |
+| `sanitize_llm_verdict` | Citas fabricadas → downgrade a `Cannot be assessed` + `MISSING_EVIDENCE`; `ValidationError` ante JSON malformado |
+| `compare_reported_vs_recomputed` | Tolerancia explícita `1e-3`; discrepancia → `FAILED` con evidencia de ambas fuentes y valores en `notes` |
+| `split_reporting_gaps` | Dos canales disjuntos |
+| `summarize_verdicts` | Determinista, ≤150 palabras con `count_words` |
+
+- Se quitó el marcador `tdd_red` a los 11 tests ya verdes (nunca se re-adda).
+- `AGENTS.md` actualizado: green gate = **99** tests.
+- Comandos: `python3 -m pytest -m "not tdd_red" -q` → 99 passed; `python3 -m pytest -m adversarial -q` → 11 passed.
+
+**Decisión:** `run_sandboxed` devuelve `reason="Execution timeout after Ns"` (contiene la palabra `timeout` literal, como exige el contrato `ExecutionResult`).
+
+
+### Fase 2 — fixes de la capa legacy ✅
+
+- Unificada la gramática de citas legacy con `CITATION_RE`; `Claim.trace_citation()` ahora produce citas canónicas y verificables.
+- Reparada la verificación textual (prompt único, validación de citas, contexto por páginas con truncamiento visible) y extracción JSONL con aviso `TRUNCATED_TEXT`.
+- Corregidos el parser R/Rd, lectura de suplementos, clasificación de notebooks, timeout configurable y consolidación de un veredicto por claim.
+- Corregidos CLI y renderizadores: el resumen se escribe una vez y retorna rutas; formato de porcentajes y compatibilidad de f-strings anteriores a Python 3.12.
+- Migrado OpenAI a la API de cliente actual; Anthropic conserva roles y usa fallback local determinista de embeddings; Google recibe el historial completo.
+- Model IDs ya no tienen defaults obsoletos: `LLM_MODEL` y `EMBEDDING_MODEL` se configuran explícitamente en `.env`.
+- Añadidas regresiones con LLM/SDK completamente mockeados. Verificación: `python3 -m pytest -m "not tdd_red" -q` → **174 passed**; suite adversarial → **11 passed**.
+- `.env` se confirmó ignorado por Git; no se usó red ni claves reales.
+
+**Decisiones:** el fallback de Anthropic es un vector local bag-of-words con hashing SHA-256 (256 dimensiones, normalizado), sin enviar texto ni depender de una API de embeddings; se documenta como fallback ligero, no como embedding semántico. Los modelos quedan obligatorios por configuración para evitar nombres que envejecen.
+
+### Pendiente (Fases 3–5)
+
+- Recuperación real por chunks y allowlist de citas verificadas aplicada a todo veredicto del LLM.
+- Contratos/dossiers del hackathon ampliados, recomendación determinista y resumen de colección con conflictos, datos compartidos y evidencia faltante.
+- `--offline`, prueba de pipeline real con LLM mockeado y validación de outputs en las cinco carpetas de práctica.
+- Validar en Python 3.10+ y restaurar dependencias desde `requirements.txt`; no ejecutar la tubería con API real sin claves configuradas.

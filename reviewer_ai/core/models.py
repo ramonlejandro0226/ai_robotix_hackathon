@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal, Optional, List, Dict, Any
 
 import json
+
+from reviewer_ai.core.citations import format_citation, validate_citation_format
+
+try:  # pragma: no cover - src/ is always on the path under pytest
+    from ai_reviewer.contracts import ReportingGap
+except Exception:  # pragma: no cover
+    ReportingGap = None  # type: ignore[assignment]
 
 
 # ---------------------------------------------------------------------------
@@ -27,19 +35,22 @@ class Claim:
     citation: str = ""  # filled later: "[paper_id | pág. X, sección Y, Figura/Tabla Z]"
 
     def trace_citation(self, paper_id: str) -> str:
-        """Return the formatted citation if not already set."""
-        if self.citation:
+        """Return the canonical citation ``[paper_id | ...]`` if not already set.
+
+        Returns ``""`` when the claim carries no location: an empty citation is
+        honest, a made-up page is not. Callers must record a reporting gap.
+        """
+        if self.citation and validate_citation_format(self.citation):
             return self.citation
-        parts: list[str] = [paper_id]
-        if self.page is not None:
-            parts.append(f"pág. {self.page}")
-        if self.section:
-            parts.append(f"sección {self.section}")
-        if self.figure:
-            parts.append(f"Figura {self.figure}")
-        if self.table:
-            parts.append(f"Tabla {self.table}")
-        return " | ".join(parts)
+        if self.page is None:
+            return ""
+        return format_citation(
+            paper_id,
+            page=self.page,
+            section=self.section,
+            figure=self.figure,
+            table=self.table,
+        )
 
 
 @dataclass
@@ -60,6 +71,14 @@ class Verdict:
     citation: str  # exact citation [paper_id | ...]
     confidence: float = 1.0  # 0.0 - 1.0
     notes: str = ""  # free-form explanation
+    # Link to the claim this verdict settles. "" means the verdict belongs to
+    # an artefact (a code file, a data file) rather than to a claim.
+    claim_id: str = ""
+    # Which channel produced this verdict: textual / data / code.
+    channel: str = "textual"
+    # Reporting gaps (ai_reviewer.contracts.ReportingGap). Kept separate from
+    # evidence on purpose: a gap is never evidence.
+    reporting_gaps: list = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -79,6 +98,7 @@ class Paper:
     code_files: List[Path] = field(default_factory=list)   # .py, .R, .ipynb
     supplementary: List[Path] = field(default_factory=list)  # extra PDFs
     raw_text: str = ""  # extracted full text (for LLM context)
+    supplementary_text: str = ""  # extracted text of supplements/*.pdf
     metadata: Dict[str, Any] = field(default_factory=dict)  # source URLs, checksums, etc.
 
 

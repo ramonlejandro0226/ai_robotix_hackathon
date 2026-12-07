@@ -23,8 +23,15 @@ def execute_code(
 ) -> Dict[str, Any]:
     """Execute code in an isolated subprocess with a timeout.
 
-    Returns a dict with keys: stdout, stderr, returncode, timed_out.
+    ``timeout`` is a wall-clock limit in seconds (int-friendly).  The child is
+    launched with ``subprocess.run(..., timeout=timeout)`` plus
+    ``start_new_session=True``: on timeout ``subprocess.run`` kills the child
+    (on Windows via ``TerminateProcess``), so a timed-out run cannot leave the
+    child running.
+
+    Returns a dict with keys: stdout, stderr, returncode, timed_out, work_dir.
     """
+    timeout = int(timeout)
     # Create an isolated temp directory if not provided
     if work_dir is None:
         work_dir = Path(tempfile.mkdtemp(prefix="ai_reviewer_sandbox_"))
@@ -45,12 +52,13 @@ def execute_code(
         script_path.write_text(code, encoding="utf-8")
         cmd = ["Rscript", str(script_path)]
     else:
-        # Unknown language; return error
+        # Unknown language; return error (same keys as every other path)
         return {
             "stdout": "",
             "stderr": f"Unsupported language: {language}",
             "returncode": -1,
             "timed_out": False,
+            "work_dir": str(work_dir),
         }
 
     # Execute with timeout
@@ -61,6 +69,7 @@ def execute_code(
             text=True,
             timeout=timeout,
             cwd=str(work_dir),
+            start_new_session=True,
         )
         return {
             "stdout": proc.stdout,
@@ -70,6 +79,7 @@ def execute_code(
             "work_dir": str(work_dir),
         }
     except subprocess.TimeoutExpired:
+        # subprocess.run already killed the child before raising.
         return {
             "stdout": "",
             "stderr": f"Execution timed out after {timeout} seconds",

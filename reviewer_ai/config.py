@@ -38,19 +38,15 @@ class Settings:
     LLM_PROVIDER: Literal["openai", "anthropic", "google"] = _get_choice(
         "LLM_PROVIDER", ["openai", "anthropic", "google"], "openai"
     )
-    # Set default model based on provider
-    if LLM_PROVIDER == "openai":
-        LLM_MODEL: str = _get("LLM_MODEL", "gpt-3.5-turbo")
-    elif LLM_PROVIDER == "anthropic":
-        LLM_MODEL: str = _get("LLM_MODEL", "claude-3-haiku-20240307")
-    elif LLM_PROVIDER == "google":
-        LLM_MODEL: str = _get("LLM_MODEL", "gemini-1.5-flash")
+    # Model IDs change over time and differ by provider; require explicit
+    # configuration rather than silently selecting a stale default.
+    LLM_MODEL: str = _get("LLM_MODEL", "")
 
     # --- Embeddings ---
     EMBEDDING_PROVIDER: Literal["openai", "anthropic", "google"] = _get_choice(
         "EMBEDDING_PROVIDER", ["openai", "anthropic", "google"], "openai"
     )
-    EMBEDDING_MODEL: str = _get("EMBEDDING_MODEL", "text-embedding-3-small")
+    EMBEDDING_MODEL: str = _get("EMBEDDING_MODEL", "")
 
     # --- Paths ---
     PAPERS_DIR: str = _get("PAPERS_DIR", "AI_Robotix_Hackathon_Papers")

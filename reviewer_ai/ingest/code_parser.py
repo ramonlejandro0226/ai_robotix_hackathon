@@ -32,7 +32,9 @@ def parse_code_file(filepath: Path) -> CodeFileResult:
     result = CodeFileResult(filepath)
 
     # --- Non-executable metadata files ---
-    if result.extension in {".rda", ".Rd", ".md", ".txt"}:
+    # NOTE: ``result.extension`` is lowercased, so every comparison below
+    # must use lowercased extensions (".rd", not ".Rd").
+    if result.extension in {".rda", ".rd", ".md", ".txt"}:
         result.not_runnable_reason = _classify_not_runnable(filepath)
         return result
 
@@ -45,7 +47,7 @@ def parse_code_file(filepath: Path) -> CodeFileResult:
         return result
 
     # --- R scripts ---
-    if result.extension == ".R":
+    if result.extension == ".r":
         result.language = "R"
         result.content = filepath.read_text(encoding="utf-8", errors="replace")
         result.line_count = len(result.content.splitlines())
@@ -82,10 +84,11 @@ def parse_code_file(filepath: Path) -> CodeFileResult:
 def _classify_not_runnable(filepath: Path) -> str:
     """Return a human-readable reason why the file is not runnable."""
 
+    # ``filepath.name`` may keep the original case, so compare lowercased.
     name = filepath.name.lower()
     if name.endswith(".rda"):
         return "Binary R data object; requires R runtime to load (not a script)."
-    if name.endswith(".Rd"):
+    if name.endswith(".rd"):
         return "R documentation file; not executable code."
     if name.endswith(".md") or name.endswith(".txt"):
         return "Markdown/text file; not executable code."

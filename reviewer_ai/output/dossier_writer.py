@@ -48,7 +48,10 @@ def write_dossier(paper: Paper, output_dir: Path) -> Dict[str, Path]:
             status_label = {
                 "verified": "✓ VERIFIED",
                 "failed": "✗ FAILED",
-                "inconclusive": "? INCONCLUSIVE",
+                # The data channel reports "inconclusive" when nothing could
+                # be compared; the presentation layer renders that as
+                # "Cannot be assessed".
+                "inconclusive": "? Cannot be assessed",
                 "not_runnable": "≀ NOT RUNNABLE",
             }.get(v.status, v.status)
             citation = v.citation or "[paper_id | ...]"
@@ -67,10 +70,12 @@ def write_dossier(paper: Paper, output_dir: Path) -> Dict[str, Path]:
     verified_count = sum(1 for v in paper.verdicts if v.status == "verified")
     failed_count = sum(1 for v in paper.verdicts if v.status == "failed")
     not_runnable_count = sum(1 for v in paper.verdicts if v.status == "not_runnable")
+    # Assigned first: nested same-quote f-strings are Python 3.12+ only.
+    inconclusive_count = sum(1 for v in paper.verdicts if v.status == "inconclusive")
     md_lines.append(f"- **Claims verificadas:** {verified_count}")
     md_lines.append(f"- **Claims fallidas:** {failed_count}")
     md_lines.append(f"- **Claims no ejecutables:** {not_runnable_count}")
-    md_lines.append(f"- **Inconclusivas:** {sum(1 for v in paper.verdicts if v.status == "inconclusive")}")
+    md_lines.append(f"- **Inconclusivas:** {inconclusive_count}")
     md_lines.append("")
 
     # Overall assessment
@@ -123,7 +128,7 @@ def write_dossier(paper: Paper, output_dir: Path) -> Dict[str, Path]:
         "total_verdicts": len(paper.verdicts),
         "verified": verified_count,
         "failed": failed_count,
-        "inconclusive": sum(1 for v in paper.verdicts if v.status == "inconclusive"),
+        "inconclusive": inconclusive_count,
         "not_runnable": not_runnable_count,
         "verdicts": verdicts_dict,
         "metadata": collection_meta,

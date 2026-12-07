@@ -5,10 +5,10 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 99 tests (25 contracts + 63 hardening + 11 adversarial) must pass |
+| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 174 tests must pass |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
-| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs LLM API key) |
-| `copy .env.example .env` then fill keys | Setup environment (required for the legacy pipeline) |
+| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs API key and configured model IDs) |
+| `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
 
 ## Project Structure
 
@@ -20,9 +20,17 @@
 | `AI_Robotix_Hackathon_Papers/` | 5 practice papers: 01-Meigs, 02-Cohen, 03-Strittmatter, 04-Parsons, 05-Mathys |
 | `outputs/` | Generated outputs: `dossiers/`, `summary/`, `logs/` |
 | `opencode.json` | Defines the `test-builder` and `red-team-breaker` subagents and their permissions |
-| `pytest.ini` | `testpaths = tests`, `pythonpath = src`, custom markers |
+| `pytest.ini` | `testpaths = tests`, `pythonpath = src .`, custom markers |
 | `requirements.txt` | 20+ deps incl. pymupdf, pandas, openai, anthropic, google-generativeai, pydantic, pytest |
 | `.env.example` | Template: `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `SANDBOX_TIMEOUT`, paths |
+
+## Current Build Status
+
+- Phase 1 validation functions and adversarial tests are implemented.
+- Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented; the green gate is **174 passed**.
+- OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
+- Phases 3–5 remain: end-to-end evidence retrieval/sanitization, validated hackathon dossiers and collection analysis, and complete offline/mock CLI mode.
+- `.env` is ignored by Git. Never put API keys in tracked files.
 
 ## Core Architecture
 
@@ -60,7 +68,7 @@ python3 -m pip install -r requirements.txt
 # 2. Configure .env (REQUIRED before running)
 #    Copy example and set your API key
 copy .env.example .env
-#    Then set at minimum: LLM_PROVIDER=openai and OPENAI_API_KEY=sk-...
+#    Then set LLM_PROVIDER, LLM_MODEL, OPENAI_API_KEY, and embedding settings.
 
 # 3. Run the review pipeline
 python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs
@@ -76,7 +84,7 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 | Topic | Detail |
 |-------|--------|
 | **Use `python3 -m pytest`, not bare `pytest`** | The Python `Scripts/` dir is not on PATH in this environment; `pytest` may not resolve |
-| **LLM API key is mandatory for the legacy pipeline** | Claim extraction returns 0 claims without a valid key, but the pipeline still writes dossiers |
+| **Live LLM calls need a provider key and model ID** | `LLM_MODEL` must match the selected provider; configure `EMBEDDING_MODEL` for OpenAI/Google embeddings |
 | **`.rda`/`.Rd` files are not errors** | Paper 04 has Bioconductor R data docs; system marks them `not_runnable` with reason — do not attempt to execute |
 | **Sandbox timeout is 30s** | `reviewer_ai/config.SETTINGS.SANDBOX_TIMEOUT`; scripts exceeding this are `not_runnable` |
 | **Multi-provider LLM config** | `.env` keys: `LLM_PROVIDER` (openai/anthropic/google), `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL` |
@@ -110,12 +118,12 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 
 - **PDF table extraction is fragile**: `pdfplumber` finds tables; sometimes none are detected (paper 01 had 0 tables parsed despite them existing). If claims reference tables, the textual verifier may mark them `inconclusive` — this is expected, not a bug.
 - **`.rda`/`.Rd` are not bugs**: Paper 04's Bioconductor documentation files are intentionally marked `not_runnable` with reason string — do not attempt to fix or execute.
-- **Model IDs must match the provider**: an invalid `LLM_MODEL` fails at runtime with `400 unexpected model name format` (seen with Google). A failure in phase 2 does not abort the pipeline; dossiers are still written with 0 claims.
+- **Model IDs must match the provider**: configure a model accepted by the selected provider; no stale model ID is silently selected.
 - **Embeddings provider must match LLM**: `EMBEDDING_PROVIDER` in `.env` should match `LLM_PROVIDER` for consistency, though the system supports mixing providers.
 - **Sandbox runs in temp dir**: `execute_code()` creates an isolated `tempfile.mkdtemp()` per execution. Scripts that write to relative paths may fail — use absolute paths or ensure CWD is the temp dir.
 
 ## Relevant Config Files (read-only, do not modify lightly)
 
-- `requirements.txt` — Pinned dependency versions; upgrading OpenAI SDK may break model name compatibility
+- `requirements.txt` — Dependency constraints, including OpenAI SDK v1+ support
 - `.env.example` — Template; copy to `.env` and fill API keys
 - `AI_Robotix_Hackathon_Papers/sources.csv` — Manifest with SHA-256, URLs, material types. Useful for debugging data provenance.
