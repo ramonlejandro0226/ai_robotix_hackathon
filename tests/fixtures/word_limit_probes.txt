@@ -1,0 +1,92 @@
+"""Adversarial probes for the 150-word contract.
+
+Run from the repo root:
+    python3 tests/fixtures/word_limit_probes.txt
+
+Each probe builds a dossier summary that a human would read as far more than
+150 words (or as empty) and reports whether the contract accepted it.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from ai_reviewer.contracts import (  # noqa: E402
+    MAX_SUMMARY_WORDS,
+    CollectionSummary,
+    PaperDossier,
+    count_words,
+)
+
+
+def accepted(summary: str) -> bool:
+    try:
+        PaperDossier(paper_id="p", summary=summary)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def probe(label: str, summary: str, *, expected: str) -> bool:
+    ok = accepted(summary)
+    verdict = "ACCEPTED" if ok else "REJECTED"
+    good = (verdict == "ACCEPTED") == (expected == "accept")
+    print(
+        f"{'OK  ' if good else 'BYPASS'} {label}: expected={expected} "
+        f"evidence={verdict} count_words={count_words(summary)} chars={len(summary)}"
+    )
+    return good
+
+
+def main() -> int:
+    n = MAX_SUMMARY_WORDS
+    cases = [
+        ("exactly 150 words", " ".join(["word"] * n), "accept"),
+        ("151 words", " ".join(["word"] * (n + 1)), "reject"),
+        ("300 words joined by hyphens", "-".join(["word"] * 300), "reject"),
+        ("300 words joined by em dashes", "\u2014".join(["word"] * 300), "reject"),
+        ("300 words joined by zero-width space", "\u200b".join(["word"] * 300), "reject"),
+        ("300 words joined by soft hyphen", "\u00ad".join(["word"] * 300), "reject"),
+        ("300 words separated by nbsp", "\u00a0".join(["word"] * 300), "reject"),
+        ("300 words separated by newline", "\n".join(["word"] * 300), "reject"),
+        ("300 CJK 'words' without spaces", "\u8bba\u6587" * 300, "reject"),
+        ("300 emoji without spaces", "\U0001f600" * 300, "reject"),
+        ("single 100k-char token", "x" * 100_000, "reject"),
+        ("empty summary", "", "reject"),
+        ("whitespace-only summary", " \t\n" * 50, "reject"),
+    ]
+
+    failures = 0
+    for label, summary, expected in cases:
+        if not probe(label, summary, expected=expected):
+            failures += 1
+
+    # CollectionSummary uses the same counter: verify one bypass on it too.
+    giant_overview = "x" * 100_000
+    try:
+        CollectionSummary(
+            overview=giant_overview, total_papers=0, total_claims=0
+        )
+        coll = "ACCEPTED"
+    except Exception:  # noqa: BLE001
+        coll = "REJECTED"
+    print(
+        f"{'OK  ' if coll == 'REJECTED' else 'BYPASS'} "
+        f"collection overview 100k-char token: expected=reject evidence={coll} "
+        f"count_words={count_words(giant_overview)} chars={len(giant_overview)}"
+    )
+    if coll == "ACCEPTED":
+        failures += 1
+
+    print(f"\n{len(cases) + 1 - failures}/{len(cases) + 1} probes matched the expected contract")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

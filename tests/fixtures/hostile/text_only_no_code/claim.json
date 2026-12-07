@@ -1,0 +1,8 @@
+{
+  "claim_id": "C-01",
+  "claim": "The adjusted hazard ratio was 0.71 (95% CI 0.55-0.92).",
+  "expected": {
+    "status": "Cannot be assessed",
+    "reason": "no analysis script or dataset was provided"
+  }
+}

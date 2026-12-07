@@ -1,0 +1,11 @@
+{
+  "claim_id": "C-01",
+  "claim": "HbA1c increased by 15% in the intervention arm.",
+  "reported_value": 15.0,
+  "reported_unit": "percent",
+  "table_file": "table_1.csv",
+  "table_column": "change_pct",
+  "table_row": "intervention",
+  "citation_text": "[05_Hostile_Contradiction | pág. 1, sección Abstract]",
+  "citation_table": "[05_Hostile_Contradiction | table_1.csv:2]"
+}

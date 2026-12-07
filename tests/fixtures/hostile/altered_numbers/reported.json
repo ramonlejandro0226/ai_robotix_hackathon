@@ -1,0 +1,10 @@
+{
+  "claim_id": "C-01",
+  "claim": "The intervention reduced events with a risk difference of 12% (p=0.04).",
+  "reported": {
+    "risk_difference": 0.12,
+    "p_value": 0.04
+  },
+  "citation_text": "[08_Hostile_Altered | pág. 1, sección Results]",
+  "citation_code": "[08_Hostile_Altered | analysis.py:44]"
+}

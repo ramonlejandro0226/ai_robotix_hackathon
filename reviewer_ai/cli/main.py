@@ -1,0 +1,113 @@
+"""CLI entry point for the AI Scientific Paper Reviewer."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from reviewer_ai.config import settings
+from reviewer_ai.core.pipeline import run_full_review
+from reviewer_ai.output.summary_writer import write_collection_summary
+
+
+def cli() -> None:
+    parser = argparse.ArgumentParser(
+        prog="reviewer-ai",
+        description="IA Reviewer: revisa colecciones de artículos científicos con LLM y embeddings.",
+    )
+    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+
+    # review command
+    review_parser = subparsers.add_parser("review", help="Revisar una carpeta de papers")
+    review_parser.add_argument(
+        "papers_dir",
+        type=str,
+        help="Ruta a la carpeta que contiene las subcarpetas de papers (ej. AI_Robotix_Hackathon_Papers)",
+    )
+    review_parser.add_argument(
+        "--output",
+        type=str,
+        default=None,
+        help="Directorio base para outputs (default: ./outputs)",
+    )
+    review_parser.add_argument(
+        "--timeout",
+        type=int,
+        default=30,
+        help="Timeout en segundos para ejecución de código sandbox (default: 30)",
+    )
+
+    args = parser.parse_args()
+
+    if args.command == "review":
+        _cmd_review(args)
+    else:
+        parser.print_help()
+        sys.exit(1)
+
+
+def _cmd_review(args: argparse.Namespace) -> None:
+    """Execute the review pipeline."""
+
+    # Override settings with CLI args if provided
+    papers_dir = args.papers_dir
+    output_base = args.output if args.output else settings.output_path
+
+    print(f"🔍 Iniciando revisión de papers en: {papers_dir}")
+    print(f"📁 Output base: {output_base}")
+    print(f"🤖 LLM Provider: {settings.LLM_PROVIDER} / {settings.LLM_MODEL}")
+
+    # Run the full pipeline
+    try:
+        results = run_full_review(
+            papers_dir=papers_dir,
+            output_base=output_base,
+            llm_provider=settings.LLM_PROVIDER,
+            llm_model=settings.LLM_MODEL,
+            embedding_provider=settings.EMBEDDING_PROVIDER,
+            embedding_model=settings.EMBEDDING_MODEL,
+            sandbox_timeout=args.timeout,
+        )
+    except Exception as e:
+        print(f"❌ Error fatal durante la revisión: {e}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+
+    # Print summary
+    print("\n" + "=" * 60)
+    print("✅ Revisión completada")
+    print("=" * 60)
+    print(f"Papers procesados: {results['total_papers']}")
+    print(f"Claims extraídas: {results['total_claims']}")
+    print(f"  - Verificadas: {results['verified']}")
+    print(f"  - Fallidas: {results['failed']}")
+    print(f"  - Inconclusivas: {results['inconclusive']}")
+    print(f"  - No ejecutables: {results['not_runnable']}")
+
+    # Write collection summary
+    summary_dir = output_base / "summary"
+    summary_info = write_collection_summary(results["papers"], summary_dir)
+    print(f"📄 Dossiers individuales: {results['total_papers']} archivos en {output_base / 'dossers'}")
+    print(f"📊 Resumen de colección escrito en: {summary_info['markdown']}")
+
+    # Print a couple of examples
+    if results["papers"]:
+        sample = results["papers"][0]
+        print(f"\n📃 Dossier de ejemplo: {sample.paper_id}.md")
+        print(f"   - Claims: {len(sample.claims)}")
+        print(f"   - Veredictos: {len(sample.verdicts)}")
+        v0 = sample.verdicts[0] if sample.verdicts else None
+        if v0:
+            print(f"   - Primer veredicto: {v0.status} (confianza={v0.confidence:.2f})")
+
+
+def main() -> None:
+    """Entry point for console_scripts."""
+    cli()
+
+
+if __name__ == "__main__":
+    main()

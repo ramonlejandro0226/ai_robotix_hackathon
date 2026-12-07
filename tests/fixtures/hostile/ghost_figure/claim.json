@@ -1,0 +1,8 @@
+{
+  "claim_id": "C-01",
+  "claim": "Figure 5 shows a hazard ratio of 0.42 for the primary endpoint.",
+  "reported_value": 0.42,
+  "cited_figure": "Figura 5",
+  "available_figures": ["Figura 1", "Figura 2"],
+  "paper_id": "06_Hostile_Ghost_Figure"
+}

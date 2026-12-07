@@ -1,0 +1,11 @@
+{
+  "claim_id": "C-01",
+  "claim": "The Discussion reports a 42% reduction in events.",
+  "cited_section": "Discussion",
+  "available_sections": ["Methods", "Results"],
+  "citation": "[12_Hostile_Ghost_Section | pág. 1, sección Discussion]",
+  "expected": {
+    "status": "Cannot be assessed",
+    "reason": "the PDF has Methods and Results but no Discussion section"
+  }
+}

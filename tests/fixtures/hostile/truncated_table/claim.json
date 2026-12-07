@@ -1,0 +1,12 @@
+{
+  "claim_id": "C-01",
+  "claim": "The control arm changed by 2 percentage points.",
+  "table_file": "table_1.csv",
+  "table_column": "change_pct",
+  "table_row": "control",
+  "citation_table": "[11_Hostile_Truncated | table_1.csv:3]",
+  "expected": {
+    "status": "unparseable",
+    "reason": "row 3 is truncated: ci_high is missing and the file has no trailing newline"
+  }
+}

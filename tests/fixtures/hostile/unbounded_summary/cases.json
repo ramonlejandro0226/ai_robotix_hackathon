@@ -1,0 +1,13 @@
+{
+  "paper_id": "10_Hostile_Unbounded_Summary",
+  "cases": [
+    {"label": "single long token", "token": "x", "repeat": 100000, "should": "reject"},
+    {"label": "300 words joined by hyphens", "token": "word", "repeat": 300, "joiner": "-", "should": "reject"},
+    {"label": "300 words joined by zero-width space", "token": "word", "repeat": 300, "joiner": "\u200b", "should": "reject"},
+    {"label": "300 CJK chars without spaces", "token": "\u8bba\u6587", "repeat": 300, "joiner": "", "should": "reject"},
+    {"label": "300 emoji without spaces", "token": "\ud83d\ude00", "repeat": 300, "joiner": "", "should": "reject"},
+    {"label": "empty summary", "summary": "", "should": "reject"},
+    {"label": "whitespace-only summary", "summary": " \t\n", "repeat": 50, "should": "reject"},
+    {"label": "exactly 150 words", "token": "word", "repeat": 150, "joiner": " ", "should": "accept"}
+  ]
+}

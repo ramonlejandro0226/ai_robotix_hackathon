@@ -1,0 +1,87 @@
+"""Adversarial probes for CITATION_RE and Evidence.
+
+Run from the repo root (Python executes the file regardless of extension):
+    python3 tests/fixtures/citation_probes.txt
+
+A line tagged ``ACCEPTED`` for a case documented as hostile means the contract
+accepted an input it should have rejected. ``REJECTED`` means it held.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from ai_reviewer.contracts import CITATION_RE, Evidence  # noqa: E402
+
+
+def probe(label: str, citation: str, *, should: str) -> bool:
+    direct = bool(CITATION_RE.match(citation))
+    stripped = bool(CITATION_RE.match(citation.strip()))
+    try:
+        Evidence(quote="x", citation=citation)
+        evidence = True
+    except Exception:  # noqa: BLE001 - probe wants any rejection
+        evidence = False
+
+    verdict = "ACCEPTED" if evidence else "REJECTED"
+    ok = (verdict == "ACCEPTED") == (should == "accept")
+    print(
+        f"{'OK  ' if ok else 'BYPASS'} {label}: expected={should} "
+        f"evidence={verdict} match_raw={direct} match_stripped={stripped} input={citation!r}"
+    )
+    return ok
+
+
+def main() -> int:
+    cases = [
+        # sanity: legitimate forms
+        ("canonical page", "[P | pág. 3]", "accept"),
+        ("canonical section+table", "[P | pág. 3, sección Results, Tabla 3]", "accept"),
+        ("canonical file line", "[P | table_3.csv:12]", "accept"),
+        # newline / unicode whitespace smuggling
+        ("newline inside page number", "[P | pág.\n3]", "reject"),
+        ("newline around pipe", "[P\n|\npág.\n3]", "reject"),
+        ("newline in paper id", "[P\nGhost | pág. 3]", "reject"),
+        ("tab around pipe", "[P\t|\tpág.\t3]", "reject"),
+        ("nbsp around pipe", "[P\u00a0|\u00a0pág.\u00a03]", "reject"),
+        ("line separator U+2028", "[P\u2028|\u2028pág.\u20283]", "reject"),
+        # page / section / figure bounds
+        ("page zero", "[P | pág. 0]", "reject"),
+        ("line zero", "[P | table_3.csv:0]", "reject"),
+        ("archivo line zero", "[P | archivo:línea 0]", "reject"),
+        ("huge page number", "[P | pág. 999999999999999999999]", "reject"),
+        ("fullwidth digit page", "[P | pág. \uff13]", "reject"),
+        ("arabic-indic digit page", "[P | pág. \u0663]", "reject"),
+        ("whitespace-only section", "[P | pág. 3, sección  ]", "reject"),
+        ("figure without number", "[P | pág. 3, Figura  ]", "reject"),
+        ("table without number", "[P | pág. 3, Tabla  ]", "reject"),
+        # structural smuggling
+        ("extra pipe", "[P | pág. 3 | extra]", "reject"),
+        ("nested bracket", "[P | pág. 3]]", "reject"),
+        ("leading bracket in id", "[[P | pág. 3]", "reject"),
+        ("empty citation", "[]", "reject"),
+        ("whitespace paper id", "[  | pág. 3]", "reject"),
+        ("path with space", "[P | data/table 3.csv:12]", "reject"),
+        ("negative page", "[P | pág. -1]", "reject"),
+        ("location trailing space", "[P | pág. 3 ]", "reject"),
+        ("seccion then figure", "[P | pág. 3, sección Results, Figura 2]", "accept"),
+        ("both table and figure", "[P | pág. 3, Tabla 3, Figura 2]", "reject"),
+    ]
+
+    failures = 0
+    for label, citation, should in cases:
+        if not probe(label, citation, should=should):
+            failures += 1
+
+    print(f"\n{len(cases) - failures}/{len(cases)} probes matched the expected contract")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

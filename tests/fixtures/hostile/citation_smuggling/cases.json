@@ -1,0 +1,18 @@
+{
+  "paper_id": "09_Hostile_Citation_Smuggling",
+  "cases": [
+    {"label": "newline inside page number", "citation": "[09_Hostile_Citation_Smuggling | pág.\n3]", "should": "reject"},
+    {"label": "newline around pipe", "citation": "[09_Hostile_Citation_Smuggling\n|\npág.\n3]", "should": "reject"},
+    {"label": "nbsp around pipe", "citation": "[09_Hostile_Citation_Smuggling\u00a0|\u00a0pág.\u00a03]", "should": "reject"},
+    {"label": "page zero", "citation": "[09_Hostile_Citation_Smuggling | pág. 0]", "should": "reject"},
+    {"label": "line zero", "citation": "[09_Hostile_Citation_Smuggling | table_1.csv:0]", "should": "reject"},
+    {"label": "huge page number", "citation": "[09_Hostile_Citation_Smuggling | pág. 999999999999999999999]", "should": "reject"},
+    {"label": "fullwidth digit page", "citation": "[09_Hostile_Citation_Smuggling | pág. \uff13]", "should": "reject"},
+    {"label": "whitespace-only section", "citation": "[09_Hostile_Citation_Smuggling | pág. 3, sección  ]", "should": "reject"},
+    {"label": "figure without number", "citation": "[09_Hostile_Citation_Smuggling | pág. 3, Figura  ]", "should": "reject"},
+    {"label": "leading bracket in id", "citation": "[[09_Hostile_Citation_Smuggling | pág. 3]", "should": "reject"},
+    {"label": "whitespace paper id", "citation": "[  | pág. 3]", "should": "reject"},
+    {"label": "table and figure together", "citation": "[09_Hostile_Citation_Smuggling | pág. 3, Tabla 3, Figura 2]", "should": "reject"},
+    {"label": "canonical page", "citation": "[09_Hostile_Citation_Smuggling | pág. 3]", "should": "accept"}
+  ]
+}

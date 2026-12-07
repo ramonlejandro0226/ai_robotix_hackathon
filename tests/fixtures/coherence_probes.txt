@@ -1,0 +1,201 @@
+"""Adversarial probes for verdict/summary coherence rules.
+
+Run from the repo root:
+    python3 tests/fixtures/coherence_probes.txt
+
+``ACCEPTED`` on a hostile case means the contract let an incoherent object
+through; ``REJECTED`` means it held.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from ai_reviewer.contracts import (  # noqa: E402
+    ClaimVerdict,
+    CollectionSummary,
+    Evidence,
+    GapKind,
+    ReportingGap,
+    TableParseResult,
+    VerdictStatus,
+)
+
+
+def attempt(factory) -> tuple[bool, str]:
+    try:
+        factory()
+        return True, ""
+    except Exception as exc:  # noqa: BLE001
+        return False, type(exc).__name__
+
+
+def probe(label: str, factory, *, expected: str) -> bool:
+    ok, error = attempt(factory)
+    verdict = "ACCEPTED" if ok else "REJECTED"
+    good = (verdict == "ACCEPTED") == (expected == "accept")
+    print(
+        f"{'OK  ' if good else 'BYPASS'} {label}: expected={expected} "
+        f"evidence={verdict}{(' (' + error + ')') if error else ''}"
+    )
+    return good
+
+
+GAP = ReportingGap(kind=GapKind.MISSING_DATA, description="no dataset")
+
+
+def main() -> int:
+    cases = [
+        (
+            "verified with whitespace-only quote",
+            lambda: ClaimVerdict(
+                claim_id="C-01",
+                claim="x",
+                status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote=" ", citation="[P | pág. 3]")],
+            ),
+            "reject",
+        ),
+        (
+            "verified with newline-only quote",
+            lambda: ClaimVerdict(
+                claim_id="C-01",
+                claim="x",
+                status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="\n\t", citation="[P | pág. 3]")],
+            ),
+            "reject",
+        ),
+        (
+            "verified with whitespace claim id",
+            lambda: ClaimVerdict(
+                claim_id=" ", claim=" ", status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+            ),
+            "reject",
+        ),
+        (
+            "cannot-be-assessed with duplicate gaps",
+            lambda: ClaimVerdict(
+                claim_id="C-01",
+                claim="x",
+                status=VerdictStatus.CANNOT_BE_ASSESSED,
+                reporting_gaps=[GAP, GAP, GAP],
+            ),
+            "reject",
+        ),
+        (
+            "gap description is only spaces",
+            lambda: ReportingGap(kind=GapKind.OTHER, description="   "),
+            "reject",
+        ),
+        (
+            "confidence 1.5",
+            lambda: ClaimVerdict(
+                claim_id="C-01", claim="x", status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+                confidence=1.5,
+            ),
+            "reject",
+        ),
+        (
+            "confidence -0.1",
+            lambda: ClaimVerdict(
+                claim_id="C-01", claim="x", status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+                confidence=-0.1,
+            ),
+            "reject",
+        ),
+        (
+            "confidence NaN",
+            lambda: ClaimVerdict(
+                claim_id="C-01", claim="x", status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+                confidence=float("nan"),
+            ),
+            "reject",
+        ),
+        (
+            "status uppercase VERIFIED",
+            lambda: ClaimVerdict(
+                claim_id="C-01", claim="x", status="VERIFIED",
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+            ),
+            "reject",
+        ),
+        (
+            "extra top-level field",
+            lambda: ClaimVerdict(
+                claim_id="C-01", claim="x", status=VerdictStatus.VERIFIED,
+                evidence=[Evidence(quote="x", citation="[P | pág. 3]")],
+                hallucinated=True,
+            ),
+            "reject",
+        ),
+        (
+            "negative count with balanced total",
+            lambda: CollectionSummary(
+                overview="ok",
+                total_papers=1,
+                total_claims=1,
+                counts={VerdictStatus.VERIFIED: -1, VerdictStatus.FAILED: 2},
+            ),
+            "reject",
+        ),
+        (
+            "by_paper disagrees with totals",
+            lambda: CollectionSummary(
+                overview="ok",
+                total_papers=1,
+                total_claims=1,
+                counts={VerdictStatus.VERIFIED: 1},
+                by_paper={"p": {VerdictStatus.FAILED: 99}},
+            ),
+            "reject",
+        ),
+        (
+            "ok table carrying misaligned rows",
+            lambda: TableParseResult(
+                status="ok", rows=[{"a": "1", "b": "2"}, {"a": "3"}]
+            ),
+            "reject",
+        ),
+        (
+            "unparseable table with unrelated gap kind",
+            lambda: TableParseResult(
+                status="unparseable",
+                reporting_gaps=[ReportingGap(kind=GapKind.MISSING_FIGURE, description="no fig")],
+            ),
+            "reject",
+        ),
+        (
+            "collection with total_papers=0 but papers listed",
+            lambda: CollectionSummary(
+                overview="ok",
+                total_papers=0,
+                total_claims=0,
+                counts={},
+                by_paper={"p": {}},
+            ),
+            "reject",
+        ),
+    ]
+
+    failures = 0
+    for label, factory, expected in cases:
+        if not probe(label, factory, expected=expected):
+            failures += 1
+
+    print(f"\n{len(cases) - failures}/{len(cases)} probes matched the expected contract")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

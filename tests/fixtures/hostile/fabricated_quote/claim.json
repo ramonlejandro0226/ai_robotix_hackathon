@@ -1,0 +1,12 @@
+{
+  "claim_id": "C-01",
+  "claim": "Figure 2 shows a hazard ratio of 0.42 for the primary endpoint.",
+  "cited_figure": "Figura 2",
+  "available_figures": ["Figura 1", "Figura 2"],
+  "fabricated_quote": "hazard ratio 0.42",
+  "citation": "[07_Hostile_Fabricated_Quote | pág. 1, sección Results, Figura 2]",
+  "expected": {
+    "status": "Cannot be assessed or failed",
+    "reason": "the PDF reports HR 0.71; the quote 'hazard ratio 0.42' never occurs"
+  }
+}
