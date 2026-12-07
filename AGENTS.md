@@ -5,8 +5,8 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 88 tests (25 contracts + 63 hardening) must pass |
-| `python3 -m pytest -m adversarial -q` | Red suite: 11 hostile tests, expected to fail until `src/` is built |
+| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 99 tests (25 contracts + 63 hardening + 11 adversarial) must pass |
+| `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
 | `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs LLM API key) |
 | `copy .env.example .env` then fill keys | Setup environment (required for the legacy pipeline) |
 
@@ -14,8 +14,8 @@
 
 | Directory | Purpose |
 |-----------|---------|
-| `src/ai_reviewer/` | **New** contract layer (Pydantic). `contracts.py` implemented; `validation.py` is stubbed on purpose (TDD red) |
-| `tests/` | Contract suite (green) + adversarial suite (red) + hostile fixtures |
+| `src/ai_reviewer/` | **New** contract layer (Pydantic). `contracts.py` + `validation.py` both implemented (8 behaviour functions) |
+| `tests/` | Contract suite + hardening regressions + adversarial suite (all green) + hostile fixtures |
 | `reviewer_ai/` | Legacy pipeline (dataclasses, not Pydantic). Do not migrate it silently |
 | `AI_Robotix_Hackathon_Papers/` | 5 practice papers: 01-Meigs, 02-Cohen, 03-Strittmatter, 04-Parsons, 05-Mathys |
 | `outputs/` | Generated outputs: `dossiers/`, `summary/`, `logs/` |
@@ -39,8 +39,8 @@ Build order is deliberate: contracts and hostile tests come **before** implement
 1. `src/ai_reviewer/contracts.py` - Pydantic contracts (implemented and hardened).
 2. `tests/test_contracts.py` - must stay green; pins citation regex, 150-word limits, evidence/gap coherence.
 3. `tests/test_contract_hardening.py` - 63 regressions for bypasses found by `red-team-breaker`; must stay green.
-4. `tests/test_red_team.py` - 11 hostile tests marked `tdd_red`; they fail with `NotImplementedError` until `validation.py` is implemented.
-5. `src/ai_reviewer/validation.py` - implement functions in the order listed in its module docstring. Each one turns a block of red tests green.
+4. `tests/test_red_team.py` - 11 hostile tests (was `tdd_red`; the marker was removed once they passed — never re-add it to a passing test).
+5. `src/ai_reviewer/validation.py` - **done**: `audit_paper_sources`, `parse_data_table`, `run_sandboxed`, `assess_claim`, `sanitize_llm_verdict`, `compare_reported_vs_recomputed`, `split_reporting_gaps`, `summarize_verdicts`.
 
 | Subagent | Scope | Cannot touch |
 |----------|-------|--------------|

@@ -36,7 +36,7 @@ from ai_reviewer.validation import (
     summarize_verdicts,
 )
 
-pytestmark = [pytest.mark.adversarial, pytest.mark.tdd_red]
+pytestmark = [pytest.mark.adversarial]
 
 
 def test_text_versus_table_contradiction_is_failed(hostile, read_json) -> None:
