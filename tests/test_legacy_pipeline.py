@@ -476,6 +476,10 @@ def test_run_full_review_end_to_end(tmp_path: Path) -> None:
     # Supplement PDF with a marker that must NOT leak into raw_text.
     supp_dir = folder / "supplements"
     supp_dir.mkdir()
+    supplementary_table = supp_dir / "supplementary_table.csv"
+    supplementary_table.write_text(
+        "group,value\ncontrol,0.2\nintervention,0.3\n", encoding="utf-8"
+    )
     supp_doc = pymupdf.open()
     supp_page = supp_doc.new_page()
     supp_page.insert_text((72, 72), "SUPPLEMENT-MARKER appendix material.")
@@ -518,6 +522,9 @@ def test_run_full_review_end_to_end(tmp_path: Path) -> None:
         "reviewer_ai.verification.textual_verifier.chat_completion",
         side_effect=fake_chat,
     ), patch(
+        "reviewer_ai.verification.textual_verifier.get_embedding",
+        return_value=[1.0, 0.0],
+    ), patch(
         "reviewer_ai.core.pipeline.get_embedding", return_value=[0.0]
     ):
         results = run_full_review(
@@ -553,6 +560,7 @@ def test_run_full_review_end_to_end(tmp_path: Path) -> None:
     # bug 3b: supplements are parsed into their own text field.
     assert any(sf.name == "appendix.pdf" for sf in paper.supplementary)
     assert "SUPPLEMENT-MARKER" in paper.supplementary_text
+    assert supplementary_table in paper.data_files
     assert paper.raw_text.strip()
     assert "SUPPLEMENT-MARKER" not in paper.raw_text
 

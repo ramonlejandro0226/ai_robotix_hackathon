@@ -5,7 +5,7 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 174 tests must pass |
+| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 181 tests must pass |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
 | `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs API key and configured model IDs) |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
@@ -27,7 +27,9 @@
 ## Current Build Status
 
 - Phase 1 validation functions and adversarial tests are implemented.
-- Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented; the green gate is **174 passed**.
+- Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented.
+- Phase 3 now retrieves page/section chunks with configured embeddings and a local fallback; positive/negative textual verdicts require an exact quote and a citation found in extracted, existing sources. Figures/tables are accepted only when extracted from the actual PDF.
+- The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
 - Phases 3–5 remain: end-to-end evidence retrieval/sanitization, validated hackathon dossiers and collection analysis, and complete offline/mock CLI mode.
 - `.env` is ignored by Git. Never put API keys in tracked files.

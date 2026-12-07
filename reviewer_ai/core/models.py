@@ -99,6 +99,9 @@ class Paper:
     supplementary: List[Path] = field(default_factory=list)  # extra PDFs
     raw_text: str = ""  # extracted full text (for LLM context)
     supplementary_text: str = ""  # extracted text of supplements/*.pdf
+    pdf_page_numbers: List[int] = field(default_factory=list)
+    pdf_tables: List[Dict[str, Any]] = field(default_factory=list)
+    pdf_figures: List[Dict[str, Any]] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)  # source URLs, checksums, etc.
 
 

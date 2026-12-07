@@ -201,9 +201,19 @@ Implementadas las 8 funciones de `src/ai_reviewer/validation.py` en el orden del
 
 **Decisiones:** el fallback de Anthropic es un vector local bag-of-words con hashing SHA-256 (256 dimensiones, normalizado), sin enviar texto ni depender de una API de embeddings; se documenta como fallback ligero, no como embedding semántico. Los modelos quedan obligatorios por configuración para evitar nombres que envejecen.
 
-### Pendiente (Fases 3–5)
+### Fase 3 — recuperación textual con citas verificables ✅; loop de datos/código bloqueado
 
-- Recuperación real por chunks y allowlist de citas verificadas aplicada a todo veredicto del LLM.
+- Recuperación semántica por chunks de página/sección; usa embeddings configurados y fallback local determinista cuando no hay servicio disponible.
+- Cada cita se valida contra páginas extraídas del PDF, secciones detectadas, líneas de archivos existentes y suplementos PDF con nombre de archivo. Figuras/tablas requieren que exista una imagen/tabla extraída en esa página.
+- Todo resultado del LLM se normaliza al contrato `ClaimVerdict` y pasa por `sanitize_llm_verdict`; los fragmentos se aceptan solo si aparecen literalmente en la fuente citada.
+- Añadidas regresiones para figuras/secciones fantasma, citas y fragmentos fabricados, cita real de figura, recuperación semántica y suplementos.
+- Verificación: suite verde → **181 passed**; suite adversarial → **11 passed**.
+
+**Bloqueo documentado:** el loop agentic configurable de datos/código no es seguro de generalizar todavía. El formato de claims no declara con precisión qué script, columnas, unidades ni transformación respaldan cada número; promediar columnas arbitrarias puede crear falsos `verified`. Se mantiene el chequeo determinista existente y se avanzará a la capa de contratos/salidas sin fingir que ese loop está hecho.
+
+### Pendiente (Fases 4–5)
+
 - Contratos/dossiers del hackathon ampliados, recomendación determinista y resumen de colección con conflictos, datos compartidos y evidencia faltante.
+- Validar todos los modelos Pydantic antes de escribir resultados y renderizar hallazgos con los estados requeridos.
 - `--offline`, prueba de pipeline real con LLM mockeado y validación de outputs en las cinco carpetas de práctica.
 - Validar en Python 3.10+ y restaurar dependencias desde `requirements.txt`; no ejecutar la tubería con API real sin claves configuradas.

@@ -19,8 +19,11 @@ Every LLM call is mocked (``unittest.mock.patch``): no network traffic.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from ai_reviewer.contracts import GapKind, ReportingGap
 from reviewer_ai.core.citations import validate_citation_format
@@ -39,25 +42,36 @@ from reviewer_ai.verification.textual_verifier import (
 )
 
 
+@pytest.fixture(autouse=True)
+def mock_embeddings(monkeypatch) -> None:
+    monkeypatch.setattr(
+        textual_module, "get_embedding", lambda _provider, _model, _text: [1.0, 0.0]
+    )
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
 
 def _paper(raw_text: str, paper_id: str = "01_Meigs") -> Paper:
-    return Paper(
+    paper = Paper(
         paper_id=paper_id,
         path=Path("."),
         pdf_path=Path("paper.pdf"),
         raw_text=raw_text,
     )
+    paper.pdf_page_numbers = [
+        int(number) for number in re.findall(r"--- PAGE (\d+) ---", raw_text)
+    ]
+    return paper
 
 
 def _verdict_payload(**overrides) -> str:
     payload = {
         "status": "verified",
         "confidence": 0.9,
-        "evidence": "La evidencia respalda la afirmación.",
+        "evidence": "HbA1c rose 15%.",
         "citation": "[01_Meigs | pág. 3]",
         "notes": "",
     }
@@ -123,8 +137,8 @@ def test_verify_claims_falls_back_to_claim_location_when_llm_fails() -> None:
 
     verdict = verdicts[0]
     assert verdict.status == "inconclusive"
-    # make_paper_citation() with the claim's page/section/figure.
-    assert verdict.citation == "[01_Meigs | pág. 3, sección Results, Figura 2]"
+    # The claim's ghost figure is not cited because it is absent from the PDF.
+    assert verdict.citation == "[01_Meigs | pág. 3, sección Results]"
     assert validate_citation_format(verdict.citation)
     assert "network down" in verdict.evidence.text
     assert GapKind.MISSING_EVIDENCE in _kinds(verdict)
@@ -160,6 +174,130 @@ def test_fabricated_llm_citation_is_rejected_not_repaired() -> None:
         gap for gap in verdict.reporting_gaps if gap.kind == GapKind.MISSING_EVIDENCE
     ]
     assert rejected and fabricated in rejected[0].description
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "[01_Meigs | pág. 3, Figura 99]",
+        "[01_Meigs | pág. 3, sección Ghost Section]",
+    ],
+)
+def test_nonexistent_figure_or_section_is_not_accepted(citation: str) -> None:
+    paper = _paper("\n--- PAGE 3 ---\nResults: HbA1c rose 15%.\n")
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=3)
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(citation=citation),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "inconclusive"
+    assert verdict.citation != citation
+    assert GapKind.MISSING_EVIDENCE in _kinds(verdict)
+
+
+def test_fabricated_quote_is_not_used_as_evidence() -> None:
+    paper = _paper("\n--- PAGE 3 ---\nResults: HbA1c rose 15%.\n")
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=3)
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(evidence="Fabricated result quote."),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "inconclusive"
+    assert "Fabricated result quote." not in verdict.evidence.text
+    assert GapKind.MISSING_EVIDENCE in _kinds(verdict)
+
+
+def test_existing_figure_and_verbatim_quote_can_be_verified() -> None:
+    paper = _paper(
+        "\n--- PAGE 1 ---\nResults: Figure 2 illustrates that HbA1c rose 15%.\n"
+    )
+    paper.pdf_figures = [{"page": 1, "image_count": 1}]
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=1)
+    quote = "Figure 2 illustrates that HbA1c rose 15%."
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(
+            evidence=quote, citation="[01_Meigs | pág. 1, Figura 2]"
+        ),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "verified"
+    assert verdict.citation == "[01_Meigs | pág. 1, Figura 2]"
+    assert verdict.evidence.text == quote
+
+
+def test_figure_mention_without_extracted_figure_is_rejected() -> None:
+    paper = _paper(
+        "\n--- PAGE 1 ---\nResults: Figure 2 illustrates that HbA1c rose 15%.\n"
+    )
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=1)
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(
+            evidence="Figure 2 illustrates that HbA1c rose 15%.",
+            citation="[01_Meigs | pág. 1, Figura 2]",
+        ),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "inconclusive"
+    assert GapKind.MISSING_EVIDENCE in _kinds(verdict)
+
+
+def test_supplement_pdf_citations_include_real_file_identity(tmp_path: Path) -> None:
+    paper = _paper("\n--- PAGE 1 ---\nMain paper text.\n")
+    paper.path = tmp_path
+    supplement_path = tmp_path / "correction.pdf"
+    supplement_path.write_bytes(b"fixture supplement placeholder")
+    paper.supplementary = [supplement_path]
+    paper.supplementary_text = (
+        "\n--- SUPPLEMENT correction.pdf ---\n"
+        "--- PAGE 1 ---\nResults: correction confirms HbA1c rose 15%.\n"
+    )
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=1)
+    citation = "[01_Meigs | pág. 1, sección Supplement correction.pdf Results]"
+    quote = "Results: correction confirms HbA1c rose 15%."
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(evidence=quote, citation=citation),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "verified"
+    assert verdict.citation == citation
+
+
+def test_embedding_similarity_ranks_relevant_page_first(monkeypatch) -> None:
+    paper = _paper(
+        "\n--- PAGE 1 ---\nBackground: unrelated baseline description.\n"
+        "\n--- PAGE 2 ---\nResults: hazard ratio was 0.71.\n"
+    )
+    claim = Claim(claim_id="C-01", text="hazard ratio 0.71")
+
+    def embedding(_provider, _model, text):
+        return [1.0, 0.0] if "hazard ratio" in text.casefold() else [0.0, 1.0]
+
+    monkeypatch.setattr(textual_module, "_embedding_is_configured", lambda: True)
+    monkeypatch.setattr(textual_module, "get_embedding", embedding)
+
+    context, _truncated = _build_evidence_context(paper, claim)
+
+    assert context.index("Results:") < context.index("Background:")
 
 
 def test_rejected_citation_without_claim_location_yields_empty_citation() -> None:

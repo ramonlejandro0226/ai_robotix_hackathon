@@ -84,21 +84,23 @@ def run_full_review(
         if pdf_file.is_file():
             pdf_result = parse_pdf(pdf_file)
             paper.raw_text = pdf_result.full_text
-            # Store table/figure info if needed
+            paper.pdf_page_numbers = sorted(pdf_result.page_texts)
+            paper.pdf_tables = pdf_result.tables
+            paper.pdf_figures = pdf_result.figures
         else:
             print(f"      ⚠️  No se encontró paper.pdf en {folder}")
 
-        # ── Phase 1b: Parse data files (CSV, XLSX, XLS) ──
-        data_dir = folder / "data"
-        if data_dir.is_dir():
-            for df in sorted(data_dir.iterdir()):
-                if df.is_file():
-                    try:
-                        parsed = parse_data_file(df)
-                        if parsed.df is not None:
-                            paper.data_files.append(df)
-                    except Exception as e:
-                        print(f"      ⚠️  No se pudo parsear {df.name}: {e}")
+        # ── Phase 1b: Parse data files, including supplementary tables ──
+        data_extensions = {".csv", ".xlsx", ".xls"}
+        for data_path in sorted(folder.rglob("*")):
+            if not data_path.is_file() or data_path.suffix.lower() not in data_extensions:
+                continue
+            try:
+                parsed = parse_data_file(data_path)
+                if parsed.df is not None:
+                    paper.data_files.append(data_path)
+            except Exception as e:
+                print(f"      ⚠️  No se pudo parsear {data_path.name}: {e}")
 
         # ── Phase 1c: Parse code files (.py, .R, .ipynb) ──
         code_dir = folder  # code can be at the root of the folder
@@ -128,7 +130,10 @@ def run_full_review(
                         try:
                             supp_result = parse_pdf(sf)
                             if supp_result.full_text.strip():
-                                supp_texts.append(supp_result.full_text)
+                                supp_texts.append(
+                                    f"\n--- SUPPLEMENT {sf.name} ---\n"
+                                    + supp_result.full_text
+                                )
                         except Exception as e:
                             print(f"      ⚠️  No se pudo parsear suplemento {sf.name}: {e}")
             paper.supplementary_text = "\n".join(supp_texts)

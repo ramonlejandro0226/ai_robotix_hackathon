@@ -21,15 +21,30 @@ Phase-2 honesty rules (do not regress):
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
+from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Optional, Tuple
 
+from pydantic import ValidationError
+
+from reviewer_ai.config import settings
 from reviewer_ai.core.models import Claim, Evidence, Paper, Verdict
 # ``reviewer_ai.core.citations`` puts ``src/`` on ``sys.path`` when imported,
 # which is why it is imported before ``ai_reviewer.contracts`` below.
-from reviewer_ai.core.citations import make_paper_citation, validate_citation_format
-from reviewer_ai.llm.provider import PROMPT_VERDICT, chat_completion
-from ai_reviewer.contracts import GapKind, ReportingGap
+from reviewer_ai.core.citations import make_paper_citation, parse_citation
+from reviewer_ai.llm.provider import PROMPT_VERDICT, chat_completion, get_embedding
+from ai_reviewer.contracts import (
+    ClaimVerdict,
+    Evidence as ContractEvidence,
+    EvidenceKind,
+    GapKind,
+    ReportingGap,
+    VerdictStatus,
+)
+from ai_reviewer.validation import sanitize_llm_verdict
 
 
 # Documented budget: the evidence context handed to the LLM is never longer
@@ -40,6 +55,26 @@ EVIDENCE_CONTEXT_MAX_CHARS = 6000
 # Page markers emitted by reviewer_ai.ingest.pdf_parser:
 # ``\n--- PAGE <n> ---\n<text>\n`` per page.
 _PAGE_MARKER_RE = re.compile(r"--- PAGE (\d+) ---")
+_SUPPLEMENT_MARKER_RE = re.compile(r"--- SUPPLEMENT ([A-Za-z0-9._/-]+) ---")
+_SECTION_HEADING_RE = re.compile(
+    r"^\s*(?:(?:\d+(?:\.\d+)*|[IVX]+)\s+)?"
+    r"(Abstract|Introduction|Background|Methods?|Materials and Methods|"
+    r"Results?|Discussion|Conclusion|Conclusions|References|"
+    r"Supplementary (?:Methods|Results|Information))\s*[:.]?\s*(.*)$",
+    re.IGNORECASE,
+)
+_FIGURE_RE = re.compile(r"\b(?:Figure|Fig\.?)\s*([A-Za-z0-9][A-Za-z0-9._-]*)", re.I)
+_TABLE_RE = re.compile(r"\bTable\s*([A-Za-z0-9][A-Za-z0-9._-]*)", re.I)
+_TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".py", ".r", ".ipynb"}
+
+
+@dataclass(frozen=True)
+class EvidenceChunk:
+    page: Optional[int]
+    section: Optional[str]
+    text: str
+    citation: str
+    source_label: Optional[str] = None
 
 # Contract statuses; anything else from the LLM becomes "inconclusive".
 _VALID_STATUSES = frozenset(
@@ -53,13 +88,7 @@ _VALID_STATUSES = frozenset(
 
 
 def _split_page_chunks(raw_text: str) -> List[Tuple[Optional[int], str]]:
-    """Split parser output into ``(page_number, chunk)`` pairs.
-
-    The marker itself stays at the start of its chunk so every chunk can be
-    matched and quoted on its own. Text before the first marker (if any) is
-    kept as an unnumbered preamble chunk. A raw text without markers becomes a
-    single ``(None, raw_text)`` chunk.
-    """
+    """Split parser output into page-numbered source text."""
     if not raw_text:
         return []
 
@@ -73,64 +102,287 @@ def _split_page_chunks(raw_text: str) -> List[Tuple[Optional[int], str]]:
         chunks.append((None, preamble))
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(raw_text)
-        chunks.append((int(match.group(1)), raw_text[match.start():end]))
+        body = raw_text[match.end():end].strip()
+        chunks.append((int(match.group(1)), body))
     return chunks
 
 
-def _select_page_chunks(
-    chunks: List[Tuple[Optional[int], str]],
-    claim: Claim,
-) -> List[str]:
-    """Deterministically pick the chunks relevant to ``claim``.
+def _page_evidence_chunks(paper: Paper) -> List[EvidenceChunk]:
+    """Split main/supplement PDF pages by section and cite existing sources."""
+    result: List[EvidenceChunk] = []
+    documents: List[Tuple[Optional[str], str]] = [(None, paper.raw_text or "")]
+    supplementary = paper.supplementary_text or ""
+    existing_supplements = {
+        Path(path).name for path in paper.supplementary if Path(path).is_file()
+    }
+    supplement_matches = list(_SUPPLEMENT_MARKER_RE.finditer(supplementary))
+    for index, match in enumerate(supplement_matches):
+        end = (
+            supplement_matches[index + 1].start()
+            if index + 1 < len(supplement_matches)
+            else len(supplementary)
+        )
+        if match.group(1) in existing_supplements:
+            documents.append((match.group(1), supplementary[match.end():end]))
+    if supplementary.strip() and not supplement_matches:
+        # Legacy callers may provide one supplement without a file marker.
+        if (
+            len(existing_supplements) == 1
+            and len(paper.supplementary) == 1
+        ):
+            documents.append((paper.supplementary[0].name, supplementary))
 
-    Order of preference:
-    1. chunks whose page number equals ``claim.page``;
-    2. chunks containing ``claim.section`` (case-insensitive);
-    3. if neither matched (unknown page/section, or the claim carries no
-       location), every chunk in page order -- still bounded by the budget.
-    """
-    wanted_pages = {claim.page} if claim.page is not None else set()
+    for source_label, document_text in documents:
+        for page_number, body in _split_page_chunks(document_text):
+            if (
+                source_label is None
+                and page_number is not None
+                and page_number not in paper.pdf_page_numbers
+            ):
+                continue
+            if not body.strip():
+                continue
+            sections: List[Tuple[Optional[str], List[str]]] = []
+            current_section: Optional[str] = None
+            current_lines: List[str] = []
+            for line in body.splitlines():
+                heading = _SECTION_HEADING_RE.match(line)
+                if heading:
+                    if current_lines:
+                        sections.append((current_section, current_lines))
+                    current_section = heading.group(1).strip()
+                    current_lines = [line]
+                else:
+                    current_lines.append(line)
+            if current_lines:
+                sections.append((current_section, current_lines))
+
+            for section, lines in sections:
+                text = "\n".join(lines).strip()
+                if not text:
+                    continue
+                citation = ""
+                if page_number is not None:
+                    citation_section = section
+                    if source_label:
+                        citation_section = (
+                            f"Supplement {source_label}"
+                            + (f" {section}" if section else "")
+                        )
+                    try:
+                        citation = make_paper_citation(
+                            paper.paper_id,
+                            page_number,
+                            section=citation_section,
+                        )
+                    except ValueError:
+                        citation = make_paper_citation(
+                            paper.paper_id, page_number
+                        )
+                result.append(
+                    EvidenceChunk(
+                        page=page_number,
+                        section=section,
+                        text=text,
+                        citation=citation,
+                        source_label=source_label,
+                    )
+                )
+    return result
+
+
+def _source_citations(paper: Paper) -> dict[str, str]:
+    """Map only citations backed by text/pages/files that actually exist."""
+    sources: dict[str, str] = {}
+    page_chunks = _page_evidence_chunks(paper)
+    pages: dict[Tuple[Optional[str], int], List[EvidenceChunk]] = {}
+    for chunk in page_chunks:
+        if chunk.page is None:
+            continue
+        pages.setdefault((chunk.source_label, chunk.page), []).append(chunk)
+        if chunk.citation:
+            sources[chunk.citation] = chunk.text
+
+    for (source_label, page_number), chunks in pages.items():
+        page_text = "\n".join(chunk.text for chunk in chunks)
+        page_section = f"Supplement {source_label}" if source_label else None
+        sources[
+            make_paper_citation(
+                paper.paper_id, page_number, section=page_section
+            )
+        ] = page_text
+        if source_label is None and any(
+            figure.get("page") == page_number and figure.get("image_count", 0) > 0
+            for figure in paper.pdf_figures
+        ):
+            for match in _FIGURE_RE.finditer(page_text):
+                number = match.group(1)
+                citation = make_paper_citation(
+                    paper.paper_id,
+                    page_number,
+                    section=page_section,
+                    figure=number,
+                )
+                sources[citation] = page_text
+        if source_label is None and any(
+            table.get("page") == page_number for table in paper.pdf_tables
+        ):
+            for match in _TABLE_RE.finditer(page_text):
+                number = match.group(1)
+                citation = make_paper_citation(
+                    paper.paper_id,
+                    page_number,
+                    section=page_section,
+                    table=number,
+                )
+                sources[citation] = page_text
+
+    file_paths = list(paper.data_files) + list(paper.code_files)
+    for file_path in file_paths:
+        path = Path(file_path)
+        if path.suffix.lower() not in _TEXT_EXTENSIONS or not path.is_file():
+            continue
+        try:
+            relative = path.resolve().relative_to(Path(paper.path).resolve()).as_posix()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            continue
+        for line_number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                citation = make_paper_citation(
+                    paper.paper_id, file=relative, line_number=line_number
+                )
+            except ValueError:
+                continue
+            sources[citation] = line
+    return sources
+
+
+def _cosine_similarity(left: List[float], right: List[float]) -> float:
+    if not left or len(left) != len(right):
+        return 0.0
+    left_norm = math.sqrt(sum(value * value for value in left))
+    right_norm = math.sqrt(sum(value * value for value in right))
+    if not left_norm or not right_norm:
+        return 0.0
+    return sum(a * b for a, b in zip(left, right)) / (left_norm * right_norm)
+
+
+def _is_verbatim_quote(quote: object, source: str) -> bool:
+    return (
+        isinstance(quote, str)
+        and len(quote.strip()) >= 12
+        and quote.strip() in source
+    )
+
+
+def _embedding_is_configured() -> bool:
+    provider = settings.EMBEDDING_PROVIDER
+    model = settings.EMBEDDING_MODEL.strip()
+    key_name = {
+        "openai": "OPENAI_API_KEY",
+        "google": "GOOGLE_API_KEY",
+    }.get(provider)
+    return provider == "anthropic" or bool(model and key_name and os.getenv(key_name))
+
+
+def _rank_evidence_chunks(
+    paper: Paper, claim: Claim
+) -> Tuple[List[EvidenceChunk], Optional[str]]:
+    """Rank page/section chunks by semantic similarity, with a local fallback."""
+    chunks = _page_evidence_chunks(paper)
+    if not chunks:
+        return [], None
+
+    selected = list(range(len(chunks)))
+    if claim.page is not None:
+        page_matches = [i for i, chunk in enumerate(chunks) if chunk.page == claim.page]
+        if page_matches:
+            selected = page_matches
     section = (claim.section or "").strip().casefold()
-
-    selected: List[str] = []
-    seen: set = set()
-
-    def add(index: int) -> None:
-        if index not in seen:
-            seen.add(index)
-            selected.append(chunks[index][1])
-
-    for index, (page_number, _text) in enumerate(chunks):
-        if page_number in wanted_pages:
-            add(index)
-
     if section:
-        for index, (_page_number, text) in enumerate(chunks):
-            if section in text.casefold():
-                add(index)
+        section_matches = [
+            i for i in selected
+            if chunks[i].section and chunks[i].section.casefold() == section
+        ]
+        if not section_matches:
+            section_matches = [
+                i for i in selected if section in chunks[i].text.casefold()
+            ]
+        if section_matches:
+            selected = section_matches
 
-    if not selected:
-        return [text for _page_number, text in chunks]
-    return selected
+    fallback_reason: Optional[str] = None
+    try:
+        if not _embedding_is_configured():
+            raise RuntimeError("embedding API not configured; using local retrieval")
+        query_vector = get_embedding(
+            settings.EMBEDDING_PROVIDER, settings.EMBEDDING_MODEL, claim.text
+        )
+        vectors = [
+            get_embedding(
+                settings.EMBEDDING_PROVIDER,
+                settings.EMBEDDING_MODEL,
+                chunks[index].text,
+            )
+            for index in selected
+        ]
+    except Exception as exc:
+        # A failed configured embedding service is visible to the dossier; the
+        # deterministic local hashed vector still permits useful retrieval.
+        if _embedding_is_configured():
+            fallback_reason = f"{type(exc).__name__}: {str(exc)[:160]}"
+        query_vector = get_embedding("anthropic", "", claim.text)
+        vectors = [
+            get_embedding("anthropic", "", chunks[index].text)
+            for index in selected
+        ]
+
+    ranked = sorted(
+        zip(selected, vectors),
+        key=lambda item: (
+            -_cosine_similarity(query_vector, item[1]),
+            item[0],
+        ),
+    )
+    return [chunks[index] for index, _vector in ranked], fallback_reason
+
+
+def _retrieve_evidence_context(
+    paper: Paper, claim: Claim
+) -> Tuple[str, bool, List[EvidenceChunk], Optional[str]]:
+    ranked, fallback_reason = _rank_evidence_chunks(paper, claim)
+    parts: List[str] = []
+    used_chunks: List[EvidenceChunk] = []
+    used_chars = 0
+    truncated = False
+    for chunk in ranked:
+        label = f"{chunk.citation}\n" if chunk.citation else ""
+        part = label + chunk.text
+        separator = "\n\n" if parts else ""
+        remaining = EVIDENCE_CONTEXT_MAX_CHARS - used_chars - len(separator)
+        if remaining <= 0:
+            truncated = True
+            break
+        if len(part) > remaining:
+            parts.append(part[:remaining])
+            truncated = True
+            break
+        parts.append(part)
+        used_chunks.append(chunk)
+        used_chars += len(separator) + len(part)
+    context = "\n\n".join(parts)
+    return context, truncated, used_chunks, fallback_reason
 
 
 def _build_evidence_context(paper: Paper, claim: Claim) -> Tuple[str, bool]:
-    """Build the evidence context for ``claim``.
-
-    Returns ``(context, truncated)``:
-
-    * ``context`` is never longer than ``EVIDENCE_CONTEXT_MAX_CHARS``;
-    * ``truncated`` is True when the assembled context had to be cut to fit
-      that budget. The caller MUST surface the cut as a reporting gap --
-      truncation is never silent.
-    """
-    chunks = _split_page_chunks(paper.raw_text or "")
-    parts = _select_page_chunks(chunks, claim)
-    assembled = "\n".join(parts)
-
-    if len(assembled) <= EVIDENCE_CONTEXT_MAX_CHARS:
-        return assembled, False
-    return assembled[:EVIDENCE_CONTEXT_MAX_CHARS], True
+    """Build a bounded semantic context from page/section chunks."""
+    context, truncated, _chunks, _fallback_reason = _retrieve_evidence_context(
+        paper, claim
+    )
+    return context, truncated
 
 
 # ---------------------------------------------------------------------------
@@ -138,33 +390,31 @@ def _build_evidence_context(paper: Paper, claim: Claim) -> Tuple[str, bool]:
 # ---------------------------------------------------------------------------
 
 
-def _claim_location_citation(paper: Paper, claim: Claim) -> str:
-    """Citation built from the claim's OWN recorded location, or ``""``.
-
-    Uses ``make_paper_citation`` with the claim's page/section/figure/table.
-    No location (or a location the contract grammar cannot express) -> ``""``:
-    an empty citation is honest, a made-up page is not.
-    """
+def _claim_location_citation(
+    paper: Paper, claim: Claim, known_citations: dict[str, str]
+) -> str:
+    """Choose a claim location only when it maps to real extracted source text."""
     if claim.page is None:
         return ""
-    try:
-        return make_paper_citation(
-            paper.paper_id,
-            claim.page,
-            claim.section,
-            claim.figure,
-            claim.table,
-        )
-    except ValueError:
-        return ""
-
-
-def _trace_citation(paper: Paper, claim: Claim) -> str:
-    """``claim.trace_citation(paper.paper_id)`` guarded against ValueError."""
-    try:
-        return claim.trace_citation(paper.paper_id)
-    except ValueError:
-        return ""
+    candidates: List[str] = []
+    for section, figure, table in (
+        (claim.section, claim.figure, claim.table),
+        (claim.section, None, None),
+        (None, None, None),
+    ):
+        try:
+            candidate = make_paper_citation(
+                paper.paper_id,
+                claim.page,
+                section=section,
+                figure=figure,
+                table=table,
+            )
+        except ValueError:
+            continue
+        if candidate in known_citations and candidate not in candidates:
+            candidates.append(candidate)
+    return candidates[0] if candidates else ""
 
 
 # ---------------------------------------------------------------------------
@@ -184,16 +434,20 @@ def verify_claims(
     is linked back to its claim (``claim_id``, ``channel="textual"``).
     """
     verdicts: List[Verdict] = []
+    known_sources = _source_citations(paper)
 
     for claim in claims:
-        # Build evidence context (may be cut to budget -> gap, never silent)
-        evidence_context, truncated = _build_evidence_context(paper, claim)
+        evidence_context, truncated, _retrieved, fallback_reason = (
+            _retrieve_evidence_context(paper, claim)
+        )
 
         prompt = (
             PROMPT_VERDICT.replace("{{claim_text}}", claim.text)
             .replace("{{page}}", str(claim.page) if claim.page else "desconocido")
             .replace("{{section}}", claim.section if claim.section else "desconocida")
             .replace("{{evidence_text}}", evidence_context)
+            + "\nCita únicamente una de las citas canónicas visibles en el contexto. "
+            "La evidencia debe ser una cita textual, no una paráfrasis."
         )
 
         messages = [
@@ -212,39 +466,10 @@ def verify_claims(
                 raise ValueError("la respuesta del LLM no es un objeto JSON")
             verdict_data = parsed
         except Exception as e:
-            # If LLM fails, mark as inconclusive (never invent a citation).
             llm_error = str(e)
 
-        # --- Citation: keep only what satisfies the contract grammar ---
         raw_citation = verdict_data.get("citation")
-        if isinstance(raw_citation, str) and validate_citation_format(raw_citation):
-            citation_str = raw_citation
-        else:
-            if llm_error is not None:
-                citation_str = _claim_location_citation(paper, claim)
-                short_error = llm_error[:200]
-                description = (
-                    "No se pudo obtener un veredicto del LLM ("
-                    + short_error
-                    + "); la cita sale de la ubicación registrada del claim, vacía si no tiene."
-                )
-            else:
-                # Do NOT invent a citation for a rejected one.
-                citation_str = _trace_citation(paper, claim)
-                if isinstance(raw_citation, str) and raw_citation:
-                    shown = raw_citation[:200]
-                else:
-                    shown = "(el LLM no devolvió cita)"
-                description = (
-                    "Cita del LLM rechazada por validate_citation_format: "
-                    + shown
-                    + "; se usa la ubicación registrada del claim, vacía si no tiene."
-                )
-            reporting_gaps.append(
-                ReportingGap(kind=GapKind.MISSING_EVIDENCE, description=description[:500])
-            )
-
-        # --- Context truncation: cut context -> gap, never silent ---
+        raw_evidence = verdict_data.get("evidence")
         if truncated:
             reporting_gaps.append(
                 ReportingGap(
@@ -258,41 +483,175 @@ def verify_claims(
                     ),
                 )
             )
+        if fallback_reason:
+            reporting_gaps.append(
+                ReportingGap(
+                    kind=GapKind.OTHER,
+                    description=(
+                        "Embedding retrieval failed; local retrieval was used: "
+                        + fallback_reason
+                    )[:500],
+                )
+            )
 
-        # --- Status / confidence / free text ---
-        status = verdict_data.get("status", "inconclusive")
-        if status not in _VALID_STATUSES:
-            status = "inconclusive"
+        requested_status = verdict_data.get("status", "inconclusive")
+        if isinstance(requested_status, str):
+            requested_status = requested_status.casefold()
+        if requested_status not in _VALID_STATUSES:
+            requested_status = "inconclusive"
 
         try:
             confidence = float(verdict_data.get("confidence", 0.0))
         except (TypeError, ValueError):
             confidence = 0.0
-
-        if llm_error is not None:
-            evidence_text = "Error al obtener veredicto del LLM: " + llm_error
-        else:
-            evidence_text = verdict_data.get("evidence", "")
-            if not isinstance(evidence_text, str):
-                evidence_text = str(evidence_text)
+        if not math.isfinite(confidence):
+            confidence = 0.0
 
         notes = verdict_data.get("notes", "")
         if not isinstance(notes, str):
             notes = str(notes)
 
+        citation_is_known = (
+            isinstance(raw_citation, str) and raw_citation in known_sources
+        )
+        normalized_status = requested_status
+        normalized_evidence: List[dict] = []
+        quote_is_verbatim = (
+            citation_is_known
+            and _is_verbatim_quote(raw_evidence, known_sources[raw_citation])
+        )
+        if (
+            requested_status in {"verified", "failed"}
+            and citation_is_known
+            and quote_is_verbatim
+        ):
+            normalized_evidence = [
+                ContractEvidence(
+                    kind=EvidenceKind.TEXT,
+                    quote=raw_evidence.strip()[:5000],
+                    citation=raw_citation,
+                ).model_dump()
+            ]
+        elif requested_status in {"verified", "failed"}:
+            normalized_status = VerdictStatus.CANNOT_BE_ASSESSED.value
+            if not citation_is_known:
+                shown_citation = (
+                    raw_citation[:200]
+                    if isinstance(raw_citation, str)
+                    else "(missing)"
+                )
+                gap_description = (
+                    "LLM verdict cited a location not present in extracted "
+                    "paper pages or existing source files: " + shown_citation
+                )
+            else:
+                gap_description = (
+                    "LLM evidence quote was not found verbatim in the cited "
+                    "source; the positive/negative verdict was rejected."
+                )
+            reporting_gaps.append(
+                ReportingGap(
+                    kind=GapKind.MISSING_EVIDENCE,
+                    description=gap_description,
+                )
+            )
+        elif requested_status in {"inconclusive", "not_runnable"}:
+            reporting_gaps.append(
+                ReportingGap(
+                    kind=GapKind.MISSING_EVIDENCE,
+                    description=(
+                        "The LLM could not establish a source-backed verdict."
+                    ),
+                )
+            )
+
+        if llm_error is not None:
+            normalized_status = VerdictStatus.CANNOT_BE_ASSESSED.value
+            reporting_gaps.append(
+                ReportingGap(
+                    kind=GapKind.MISSING_EVIDENCE,
+                    description=(
+                        "No LLM verdict was available: " + llm_error[:300]
+                    ),
+                )
+            )
+
+        normalized = {
+            "claim_id": claim.claim_id,
+            "claim": claim.text,
+            "status": normalized_status,
+            "evidence": normalized_evidence,
+            "reporting_gaps": [gap.model_dump() for gap in reporting_gaps],
+            "confidence": confidence,
+            "notes": notes,
+        }
+        try:
+            sanitized = sanitize_llm_verdict(
+                normalized, known_citations=set(known_sources)
+            )
+        except ValidationError as exc:
+            # Malformed model output is explicitly downgraded, never allowed
+            # to escape into the legacy dossier as a positive finding.
+            sanitized = ClaimVerdict(
+                claim_id=claim.claim_id,
+                claim=claim.text,
+                status=VerdictStatus.CANNOT_BE_ASSESSED,
+                evidence=[],
+                reporting_gaps=[
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "Malformed LLM verdict was rejected: "
+                            + str(exc)[:350]
+                        ),
+                    )
+                ],
+                confidence=0.0,
+                notes="LLM output failed contract validation.",
+            )
+
+        if sanitized.status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}:
+            evidence_item = sanitized.evidence[0]
+            citation_str = evidence_item.citation
+            evidence_text = evidence_item.quote
+            status = sanitized.status.value
+        else:
+            citation_str = (
+                raw_citation
+                if citation_is_known
+                else _claim_location_citation(paper, claim, known_sources)
+            )
+            evidence_text = (
+                "Error al obtener veredicto del LLM: " + llm_error
+                if llm_error is not None
+                else "No se aceptó evidencia suficiente para verificar el claim."
+            )
+            status = (
+                "not_runnable"
+                if sanitized.status is VerdictStatus.NOT_RUNNABLE
+                else "inconclusive"
+            )
+
         verdict = Verdict(
             status=status,
-            confidence=confidence,
+            confidence=sanitized.confidence,
             evidence=Evidence(
                 source=citation_str,
                 text=evidence_text,
-                location="",
+                location=(
+                    parse_citation(citation_str).get("file")
+                    or (
+                        f"pág. {parse_citation(citation_str)['page']}"
+                        if parse_citation(citation_str).get("page")
+                        else ""
+                    )
+                ),
             ),
             citation=citation_str,
-            notes=notes,
+            notes=sanitized.notes,
             claim_id=claim.claim_id,
             channel="textual",
-            reporting_gaps=reporting_gaps,
+            reporting_gaps=sanitized.reporting_gaps,
         )
         verdicts.append(verdict)
 
