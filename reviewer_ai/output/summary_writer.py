@@ -13,7 +13,7 @@ from reviewer_ai.output.dossier_writer import _build_dossier
 from ai_reviewer.contracts import (
     ClaimVerdict,
     CollectionSummary,
-    GapKind,
+    ReportingGap,
     VerdictStatus,
 )
 
@@ -138,6 +138,27 @@ def _additional_evidence_needed(papers: List[Paper], dossiers) -> List[str]:
     return list(dict.fromkeys(statements))
 
 
+def _cited_gaps(
+    papers: List[Paper], dossiers, *, documented: bool
+) -> List[ReportingGap]:
+    cited = []
+    for paper, dossier in zip(papers, dossiers):
+        citation = _citation_for_paper(paper, dossier.verdicts)
+        gaps = dossier.documented_problems if documented else dossier.missing_information
+        for gap in gaps:
+            if gap.citation or not citation:
+                cited.append(gap)
+                continue
+            cited.append(
+                ReportingGap(
+                    kind=gap.kind,
+                    description=gap.description,
+                    citation=citation,
+                )
+            )
+    return cited
+
+
 def _build_summary(papers: List[Paper]) -> CollectionSummary:
     dossiers = [_build_dossier(paper) for paper in papers]
     all_verdicts = [verdict for dossier in dossiers for verdict in dossier.verdicts]
@@ -155,12 +176,6 @@ def _build_summary(papers: List[Paper]) -> CollectionSummary:
     }
     total_claims = len(all_verdicts)
     all_gaps = [gap for dossier in dossiers for gap in dossier.reporting_gaps]
-    problem_kinds = {
-        GapKind.UNPARSEABLE_TABLE,
-        GapKind.UNRUNNABLE_CODE,
-        GapKind.CONTRADICTORY_SOURCES,
-        GapKind.TRUNCATED_TEXT,
-    }
     summary = CollectionSummary(
         overview=(
             f"Reviewed {len(papers)} papers and {total_claims} claims. "
@@ -174,12 +189,8 @@ def _build_summary(papers: List[Paper]) -> CollectionSummary:
         counts=counts,
         by_paper=by_paper,
         reporting_gaps=all_gaps,
-        documented_problems=[
-            gap for gap in all_gaps if gap.kind in problem_kinds
-        ],
-        missing_information=[
-            gap for gap in all_gaps if gap.kind not in problem_kinds
-        ],
+        documented_problems=_cited_gaps(papers, dossiers, documented=True),
+        missing_information=_cited_gaps(papers, dossiers, documented=False),
         conflicting_findings=_conflicting_findings(papers, dossiers),
         shared_data=_shared_data(papers),
         additional_evidence_needed=_additional_evidence_needed(papers, dossiers),

@@ -1,6 +1,6 @@
 # AI Scientific Paper Reviewer - Plan Summary
 
-## Project Status: Phases 1–4 completed; Phase 5 remains
+## Project Status: Phases 1–5 completed; data/code agentic loop remains blocked
 
 The original baseline notes below document initial project setup and are not
 proof that the hackathon's full end-to-end criteria are complete. The current
@@ -221,8 +221,14 @@ Implementadas las 8 funciones de `src/ai_reviewer/validation.py` en el orden del
 
 **Pendiente explícito:** el loop agentic configurable de datos/código sigue bloqueado por la falta de relaciones fiables claim→script/columnas/unidades/transformación. La verificación conservadora existente no debe interpretarse como dicho loop.
 
-### Pendiente (Fase 5)
+### Fase 5 — offline, integración y cierre ✅
 
-- Implementar `--offline` para completar el pipeline sin claves y asegurar que `test_pipeline.py` valida el pipeline con LLM mockeado.
-- Ejecutar la CLI en modo offline/mock sobre las cinco carpetas y revisar los outputs (sin citas inventadas ni `Verified` sin evidencia).
-- Verificar compatibilidad Python 3.10+ y una instalación limpia de `requirements.txt`; no ejecutar llamadas LLM reales sin claves configuradas.
+- Añadido `--offline`: procesa y escribe salidas contractuales sin llamar al LLM; declara explícitamente que no se extrajeron/verificaron claims. También omite la ejecución de código para mantener el modo realmente offline y reporta esa limitación como gap.
+- `tests/test_pipeline.py` ahora es una prueba de integración con llamadas LLM mockeadas, más una prueba CLI offline que verifica que no se invoquen extracción, verificación textual ni ejecución de código.
+- La CLI documentada como `python3 reviewer_ai/cli/main.py` ahora funciona directamente desde la raíz del repo. Los errores al escribir dossiers/resumen validados ya no se ocultan como éxito.
+- Ejecución offline sobre los 5 papers de práctica: produjo 5 dossiers y el resumen; 0 claims, 0 veredictos positivos. Todas las limitaciones quedaron documentadas y el resumen incluye citas de fuentes existentes para sus brechas.
+- Se intentó la ejecución live sobre los mismos 5 papers: Google rechazó la clave configurada (`API_KEY_INVALID`). Se generaron 5 dossiers con 0 claims y 0 `Verified`; no fue posible revisar claims reales hasta configurar una clave válida.
+- Verificación final: `python3 -m pytest -m "not tdd_red" -q` → **193 passed**; `python3 -m pytest -m adversarial -q` → **11 passed**; `git diff --check` limpio; `python3 -m pip check` sin dependencias rotas.
+- Python 3.10 no está instalado en el entorno (solo Python 3.15.2). El parser confirmó la gramática Python 3.10 para los **38** archivos `.py`; no se pudo ejecutar el runtime bajo 3.10. Tampoco se realizó instalación limpia de dependencias, porque no se modificó el manifiesto.
+
+**Pendiente bloqueado:** el loop agentic configurable de datos/código sigue sin implementarse: los claims no expresan una relación confiable con scripts, columnas, unidades y transformaciones. No se inventan asociaciones ni resultados; el verificador conservador solo verifica valores reportados concretos comparables.

@@ -130,4 +130,14 @@ def test_collection_summary_has_cited_conflicts_shared_data_and_gaps(
             any(CITATION_RE.fullmatch(match.group(0)) for match in CITATION_RE.finditer(item))
             for item in summary[field]
         )
+    for field in ("documented_problems", "missing_information"):
+        assert all(
+            gap["citation"] and CITATION_RE.fullmatch(gap["citation"])
+            for gap in summary[field]
+        )
+    markdown = paths["markdown"].read_text(encoding="utf-8")
+    assert all(
+        gap["citation"] in markdown
+        for gap in summary["documented_problems"] + summary["missing_information"]
+    )
     assert "100.0%" not in paths["markdown"].read_text(encoding="utf-8")

@@ -7,6 +7,9 @@ import json
 import sys
 from pathlib import Path
 
+if __package__ in {None, ""}:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from reviewer_ai.config import settings
 from reviewer_ai.core.pipeline import run_full_review
 
@@ -43,6 +46,14 @@ def cli() -> None:
         default=30,
         help="Timeout en segundos para ejecución de código sandbox (default: 30)",
     )
+    review_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help=(
+            "Generar dossiers sin llamar a proveedores LLM ni ejecutar scripts "
+            "(los claims quedan sin evaluar)"
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -63,7 +74,10 @@ def _cmd_review(args: argparse.Namespace) -> None:
 
     print(f"🔍 Iniciando revisión de papers en: {papers_dir}")
     print(f"📁 Output base: {output_base}")
-    print(f"🤖 LLM Provider: {settings.LLM_PROVIDER} / {settings.LLM_MODEL}")
+    if args.offline:
+        print("🤖 Modo offline: no se llamarán proveedores LLM")
+    else:
+        print(f"🤖 LLM Provider: {settings.LLM_PROVIDER} / {settings.LLM_MODEL}")
 
     # Run the full pipeline
     try:
@@ -75,6 +89,7 @@ def _cmd_review(args: argparse.Namespace) -> None:
             embedding_provider=settings.EMBEDDING_PROVIDER,
             embedding_model=settings.EMBEDDING_MODEL,
             sandbox_timeout=args.timeout,
+            offline=args.offline,
         )
     except Exception as e:
         print(f"❌ Error fatal durante la revisión: {e}")

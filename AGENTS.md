@@ -5,9 +5,9 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 191 tests must pass |
+| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 193 tests must pass |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
-| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs` | Legacy pipeline on the 5 practice papers (needs API key and configured model IDs) |
+| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs [--offline]` | Review the 5 practice papers; live mode needs a valid API key and model IDs |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
 
 ## Project Structure
@@ -15,7 +15,7 @@
 | Directory | Purpose |
 |-----------|---------|
 | `src/ai_reviewer/` | **New** contract layer (Pydantic). `contracts.py` + `validation.py` both implemented (8 behaviour functions) |
-| `tests/` | Contract suite + hardening regressions + adversarial suite (all green) + hostile fixtures |
+| `tests/` | Contract, hardening, adversarial, mocked/offline pipeline suites + hostile fixtures |
 | `reviewer_ai/` | Legacy pipeline (dataclasses, not Pydantic). Do not migrate it silently |
 | `AI_Robotix_Hackathon_Papers/` | 5 practice papers: 01-Meigs, 02-Cohen, 03-Strittmatter, 04-Parsons, 05-Mathys |
 | `outputs/` | Generated outputs: `dossiers/`, `summary/`, `logs/` |
@@ -29,10 +29,12 @@
 - Phase 1 validation functions and adversarial tests are implemented.
 - Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented.
 - Phases 1–3 are implemented: validation, legacy fixes, and page/section retrieval with citations checked against extracted, existing sources. Positive/negative textual verdicts require an exact quote; figures/tables are accepted only when extracted from the actual PDF.
-- Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, and evidence needed.
+- Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, gaps, and evidence needed.
+- Phase 5 is implemented: `--offline` completes ingestion and validated output without LLM calls or executing code files; it records that claims and code were not assessed. `tests/test_pipeline.py` covers mocked-LLM and offline CLI runs.
+- The live five-paper run was attempted, but the configured Google key was rejected. It wrote five honest 0-claim dossiers with no `Verified` findings. A usable key is still needed for a real manual review of those papers.
+- The environment only has Python 3.15.2; the Python 3.10 grammar check passes for all 38 Python files, but runtime testing on Python 3.10 was unavailable. `python3 -m pip check` reports no broken requirements; a clean dependency installation was not performed.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
-- Phase 5 remains: complete offline/mock CLI mode and validation on the five practice-paper directories. Python 3.10+ and clean dependency installation have not yet been verified.
 - `.env` is ignored by Git. Never put API keys in tracked files.
 
 ## Core Architecture

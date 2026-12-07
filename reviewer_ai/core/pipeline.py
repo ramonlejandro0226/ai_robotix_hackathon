@@ -33,6 +33,7 @@ def run_full_review(
     embedding_provider: str,
     embedding_model: str,
     sandbox_timeout: int = 30,
+    offline: bool = False,
 ) -> Dict[str, Any]:
     """Run the complete review pipeline on a directory of papers.
 
@@ -152,26 +153,38 @@ def run_full_review(
 
         # ── Phase 2: Extracción de claims ──
         print(f"   Fase 2: Extrayendo claims...")
-        try:
-            extraction_gaps: List[ReportingGap] = []
-            claims = extract_claims(
-                paper, llm_provider, llm_model, gaps=extraction_gaps
-            )
-            paper.claims = claims
-            paper.reporting_gaps.extend(extraction_gaps)
-        except Exception as e:
-            print(f"   ❌ Error extrayendo claims: {e}")
+        if offline:
+            paper.claims = []
             paper.reporting_gaps.append(
                 ReportingGap(
                     kind=GapKind.MISSING_EVIDENCE,
-                    description=f"Claim extraction failed: {str(e)[:400]}",
+                    description=(
+                        "Offline mode skipped LLM claim extraction; no claims "
+                        "were generated or verified."
+                    ),
                 )
             )
-            # Continue with empty claims
+        else:
+            try:
+                extraction_gaps: List[ReportingGap] = []
+                claims = extract_claims(
+                    paper, llm_provider, llm_model, gaps=extraction_gaps
+                )
+                paper.claims = claims
+                paper.reporting_gaps.extend(extraction_gaps)
+            except Exception as e:
+                print(f"   ❌ Error extrayendo claims: {e}")
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=f"Claim extraction failed: {str(e)[:400]}",
+                    )
+                )
+                # Continue with empty claims
 
         # ── Phase 3: Verificación textual ──
         print(f"   Fase 3: Verificando claims textualmente...")
-        if paper.claims:
+        if paper.claims and not offline:
             try:
                 verdicts = verify_claims(paper, paper.claims, llm_provider, llm_model)
                 # verify_claims emits one verdict per claim, in claim order.
@@ -197,7 +210,20 @@ def run_full_review(
         except Exception as e:
             print(f"   ❌ Error en verificación de datos: {e}")
         try:
-            code_verdicts = verify_code_execution(paper, timeout=sandbox_timeout)
+            if offline and paper.code_files:
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.UNRUNNABLE_CODE,
+                        description=(
+                            "Offline mode skipped sandbox execution of code files; "
+                            "no code verdicts were generated."
+                        ),
+                    )
+                )
+            elif not offline:
+                code_verdicts = verify_code_execution(
+                    paper, timeout=sandbox_timeout
+                )
         except Exception as e:
             print(f"   ❌ Error en verificación de código: {e}")
         # ONE consolidated verdict per claim (artefact verdicts pass through).
@@ -213,23 +239,18 @@ def run_full_review(
         try:
             write_dossier(paper, dossier_dir)
         except Exception as e:
-            print(f"   ❌ Error escribiendo dossier para {paper.paper_id}: {e}")
+            raise RuntimeError(
+                f"Failed to write validated dossier for {paper.paper_id}: {e}"
+            ) from e
 
     # ── Phase 6: Resumen global de colección ──
     print("📊 Fase 6: Generando resumen de colección...")
     # Written exactly ONCE, here; the CLI only prints these paths.
+    written = write_collection_summary(papers, summary_dir)
     summary_paths: Dict[str, Path] = {
-        "markdown": summary_dir / "collection_summary.md",
-        "json": summary_dir / "collection_summary.json",
+        "markdown": Path(written["markdown"]),
+        "json": Path(written["json"]),
     }
-    try:
-        written = write_collection_summary(papers, summary_dir)
-        summary_paths = {
-            "markdown": Path(written["markdown"]),
-            "json": Path(written["json"]),
-        }
-    except Exception as e:
-        print(f"   ❌ Error generando resumen de colección: {e}")
 
     # ── Aggregate results ──
     total_claims = sum(len(p.claims) for p in papers)
