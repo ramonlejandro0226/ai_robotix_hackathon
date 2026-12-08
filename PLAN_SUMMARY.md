@@ -274,3 +274,18 @@ reales ni se presentó ningún veredicto como Verified.
 **Pendiente live:** la clave Google configurada fue rechazada con
 `API_KEY_INVALID`; no existe una clave/modelo confirmado para una revisión real
 del paper 01.
+
+### Fase 8 — compatibilidad, resiliencia y cierre offline ✅
+
+- `copy.replace` fue reemplazado por `dataclasses.replace`; se eliminó el uso
+  exclusivo de Python posterior a 3.10 detectado en los paquetes.
+- Las correcciones de suplementos ahora extraen tabla/figura/hoja/columna
+  corregida de texto normal y pegado por PDF. Las correcciones estructurales
+  producen hallazgos documentados y bajan el claim a `Cannot be assessed`.
+- Chat y embeddings usan reintentos acotados ante 429/5xx/timeouts; los errores
+  de autenticación no se reintentan y los mensajes guardados están sanitizados.
+- Entorno: `pip check` limpio y 212 tests verdes con el Python del `.venv`.
+- Offline: 5 dossiers y resumen generados en `outputs_offline` sin errores.
+- Live: no se ejecutó porque la clave del provider correspondiente no está
+  definida o está vacía según el chequeo seguro de `.env`; no se imprimieron ni
+  registraron secretos.

@@ -6,6 +6,7 @@
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
 | `python3 -m pytest -q` | Green gate: suite actual debe quedar verde |
+| `.\.venv\Scripts\python.exe -m pytest -q` | Green gate obligatorio en Windows |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
 | `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs [--offline]` | Review the 5 practice papers; live mode needs a valid API key and model IDs |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
@@ -39,6 +40,8 @@
 - Numeric claims with row/column provenance compare the indicated cell with explicit decimal rounding; 0.58 may match 0.581 but 0.59 contradicts it.
 - Data files and XLSX sheets must resolve unambiguously. Arbitrary column means are not verdict evidence.
 - Named supplements are parsed as directed corrections only when the table/figure and old value match.
+- Supplement corrections are also detected as structural/documented findings (tables, figures, sheets and reversed columns), even when no old/new numeric pair exists.
+- Chat and embedding provider calls retry 429/5xx/timeouts with bounded exponential jitter; auth failures are not retried and errors are sanitized in dossiers.
 - The environment only has Python 3.15.2; `python3 -m pip check` reports no broken requirements, and a clean `.venv` installation from `requirements.txt` succeeded.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.

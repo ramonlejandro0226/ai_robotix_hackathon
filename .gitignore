@@ -11,6 +11,9 @@ venv/
 
 # Generated review artefacts
 outputs/
+outputs_offline/
+outputs_prueba/
+una_prueba/
 
 # Test / tool caches
 .pytest_cache/
