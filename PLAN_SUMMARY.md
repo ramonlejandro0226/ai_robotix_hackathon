@@ -1,6 +1,6 @@
 # AI Scientific Paper Reviewer - Plan Summary
 
-## Project Status: Phases 1–5 completed; data/code agentic loop remains blocked
+## Project Status: Phases 1–9 completed; data/code agentic loop remains blocked
 
 The original baseline notes below document initial project setup and are not
 proof that the hackathon's full end-to-end criteria are complete. The current
@@ -289,3 +289,46 @@ del paper 01.
 - Live: no se ejecutó porque la clave del provider correspondiente no está
   definida o está vacía según el chequeo seguro de `.env`; no se imprimieron ni
   registraron secretos.
+
+### Fase 9 — reintentos seguros y correcciones de suplementos ✅
+
+Cuatro pasos, cada uno con tests escritos antes del arreglo (se confirmó que
+fallaban por el motivo correcto) y un commit independiente. La suite pasó de
+**212** a **243 tests verdes** (31 regresiones nuevas), sin tocar aserciones
+existentes.
+
+| Paso | Cambio | Commit |
+|------|--------|--------|
+| 1 | `_is_auth_error` decide por código HTTP 401/403 o frases exactas; nunca por subcadenas numéricas. Un 429 con "14031" o un 503 con "5401abc" ya se reintentan. | `f387c23` |
+| 2 | Espera base 2 s exponencial con jitter y tope de 60 s; usa `Retry-After` o "retry in Ns" del proveedor (tope 60 s); `LLM_MAX_ATTEMPTS` y `LLM_RETRY_BASE_SECONDS` documentados en `.env.example`. | `8960026` |
+| 3 | `_status_code` lee también `.code` entero válido (excepciones de Google); `_safe_error_summary` redacta tokens tras `Bearer` y `Authorization:`, además de `api_key=`, `sk-...` y `AIza...`, incluidos valores entrecomillados. | `268266d` |
+| 4 | `Supplementary Table N` registra solo `S<N>`; las hojas se extraen de nombres entrecomillados y se comparan por igualdad exacta con la hoja real, no por subcadena del archivo. | `795625c` |
+
+Detalles de la corrección de suplementos:
+
+- Mathys: `author_correction.pdf` produce `tables=["S2"]` y
+  `sheets=["Ex","In","Ast","Oli","Opc","Mic"]`; un claim de la Tabla 2
+  principal ya no se marca. Se conserva la detección de las columnas
+  `early.pathology.mean` / `late.pathology.mean`.
+- Meigs: se conserva Tabla 2 y Figura 1A; Tabla 3 y Figura 1B siguen sin
+  marcarse.
+- Como compatibilidad con fuentes sin comillas, si no hay nombres
+  entrecomillados se usa una lista estricta separada por comas/`and` que se
+  detiene ante la primera cláusula de prosa; nunca se añaden palabras sueltas.
+
+Verificación final:
+
+- `.\.venv\Scripts\python.exe -m pytest -q` → **243 passed**.
+- `.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review
+  AI_Robotix_Hackathon_Papers --output outputs_offline --offline` → 5 dossiers
+  y resumen, 0 claims, sin errores.
+- `.env` existe y `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`,
+  `EMBEDDING_MODEL` y la clave del provider están definidas y no vacías (solo
+  se comprobó presencia, sin imprimir valores).
+- Corrida live sobre una copia del paper 01 (`una_prueba`): Google respondió
+  HTTP 400 `INVALID_ARGUMENT` / `API_KEY_INVALID` ("API key not valid"). No se
+  reintentó (error no reintentable), no se registró ningún secreto y se generó
+  un dossier honesto con 0 claims. Al no completarse la extracción real, la
+  auditoría de citas/veredictos de `outputs_prueba` no aplica.
+- Pendiente: una clave válida y model IDs aceptados por el provider para
+  ejecutar y auditar una revisión real con claims.

@@ -23,7 +23,7 @@
 | `opencode.json` | Defines the `test-builder` and `red-team-breaker` subagents and their permissions |
 | `pytest.ini` | `testpaths = tests`, `pythonpath = src .`, custom markers |
 | `requirements.txt` | 20+ deps incl. pymupdf, pandas, openai, anthropic, google-genai, pydantic, pytest |
-| `.env.example` | Template: `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `SANDBOX_TIMEOUT`, paths |
+| `.env.example` | Template: `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `LLM_MAX_ATTEMPTS`, `LLM_RETRY_BASE_SECONDS`, `SANDBOX_TIMEOUT`, paths |
 
 ## Current Build Status
 
@@ -33,6 +33,7 @@
 - Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, gaps, and evidence needed.
 - Phase 5 is implemented: `--offline` completes ingestion and validated output without LLM calls or executing code files; it records that claims and code were not assessed. `tests/test_pipeline.py` covers mocked-LLM and offline CLI runs.
 - The live five-paper run was attempted, but the configured Google key was rejected. It wrote five honest 0-claim dossiers with no `Verified` findings. A usable key is still needed for a real manual review of those papers.
+- A later single-paper live attempt (paper 01) was also rejected with HTTP 400 `API_KEY_INVALID`; it produced a 0-claim dossier, did not retry the auth failure, and logged no secret.
 - Numeric claims now carry optional structured provenance (`reported_value`, `unit`, `source_location`, `data_file`, `row`, `column`) and are Pydantic-validated. Ambiguous or missing data files degrade to `Cannot be assessed`.
 - Data verification resolves named tables/figures or exact candidate cells; arbitrary column means do not create `Verified` verdicts.
 - Offline dossiers use an extractive abstract summary and explicit insufficient-evidence recommendation confidence.
@@ -40,8 +41,8 @@
 - Numeric claims with row/column provenance compare the indicated cell with explicit decimal rounding; 0.58 may match 0.581 but 0.59 contradicts it.
 - Data files and XLSX sheets must resolve unambiguously. Arbitrary column means are not verdict evidence.
 - Named supplements are parsed as directed corrections only when the table/figure and old value match.
-- Supplement corrections are also detected as structural/documented findings (tables, figures, sheets and reversed columns), even when no old/new numeric pair exists.
-- Chat and embedding provider calls retry 429/5xx/timeouts with bounded exponential jitter; auth failures are not retried and errors are sanitized in dossiers.
+- Supplement corrections are also detected as structural/documented findings (tables, figures, sheets and reversed columns), even when no old/new numeric pair exists. `Supplementary Table N` registers only `S<N>` (never bare `N`), and worksheet targets come from quoted names matched by exact sheet name rather than file-name substrings.
+- Chat and embedding provider calls retry 429/5xx/timeouts with bounded exponential jitter. Auth classification uses HTTP 401/403 (or exact phrases), never numeric substrings; `Retry-After` / "retry in Ns" hints are honoured and capped at 60s. `LLM_MAX_ATTEMPTS` and `LLM_RETRY_BASE_SECONDS` configure attempts and the 2s base; errors are sanitized (`Bearer`, `Authorization`, `api_key=`, `sk-...`, `AIza...`) in dossiers.
 - The environment only has Python 3.15.2; `python3 -m pip check` reports no broken requirements, and a clean `.venv` installation from `requirements.txt` succeeded.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
