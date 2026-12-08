@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from pydantic import ValidationError
 import pandas as pd
 
@@ -319,4 +319,94 @@ def extract_claims(
                 description="The LLM returned no usable claims for this paper.",
             )
         )
+    return claims
+
+
+def build_claims_from_manual(
+    entries: List[Dict[str, Any]],
+    paper: Paper,
+    gaps: Optional[List[ReportingGap]] = None,
+) -> List[Claim]:
+    """Build claims from a manually provided claims payload.
+
+    Used by the CLI ``--claims-file`` flow: every entry is validated with
+    ``ExtractedClaim`` (same fields as LLM extraction). Invalid entries are
+    discarded with a reporting gap instead of breaking the run; the rest are
+    converted into ``Claim`` objects with the same normalisation rules.
+    """
+    claims: List[Claim] = []
+    seen_texts: set = set()
+    for data in entries:
+        if not isinstance(data, dict):
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description="A claim entry that is not a JSON object was discarded.",
+                    )
+                )
+            continue
+        fallback_id = f"C-{len(claims) + 1}"
+        try:
+            extracted = ExtractedClaim.model_validate(data)
+        except ValidationError:
+            text = data.get("text")
+            if not isinstance(text, str) or not text.strip():
+                if gaps is not None:
+                    gaps.append(
+                        ReportingGap(
+                            kind=GapKind.MISSING_EVIDENCE,
+                            description="A claim without valid claim text was discarded.",
+                        )
+                    )
+                continue
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "A claim contained invalid structured fields "
+                            "and was degraded to an unstructured claim."
+                        ),
+                    )
+                )
+            extracted = ExtractedClaim(
+                claim_id=str(data.get("claim_id") or fallback_id),
+                text=text,
+            )
+
+        text = extracted.text
+        if not text.strip():
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description="A claim without claim text was discarded.",
+                    )
+                )
+            continue
+
+        normalized = " ".join(text.split()).casefold()
+        if normalized in seen_texts:
+            continue
+        seen_texts.add(normalized)
+
+        claim_id = extracted.claim_id or fallback_id
+        claim = Claim(
+            claim_id=claim_id,
+            text=text,
+            page=extracted.page,
+            section=extracted.section,
+            figure=normalize_table_figure_id(extracted.figure),
+            table=normalize_table_figure_id(extracted.table),
+            reported_value=extracted.reported_value,
+            unit=extracted.unit,
+            source_location=extracted.source_location,
+            data_file=extracted.data_file,
+            row=extracted.row,
+            column=extracted.column,
+            citation="",
+        )
+        claim = _validate_structured_fields(claim, paper, gaps)
+        claims.append(claim)
     return claims

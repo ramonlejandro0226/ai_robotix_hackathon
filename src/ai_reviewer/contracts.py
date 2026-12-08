@@ -306,6 +306,8 @@ class PaperDossier(BaseModel):
         default=0.0, ge=0.0, le=1.0, allow_inf_nan=False
     )
     data_code_check: DataCodeStatus = DataCodeStatus.CANNOT_BE_ASSESSED
+    # Where the claims came from: "llm" (extraction) or "manual" (``--claims-file``).
+    claims_source: str = Field(default="llm", max_length=32)
 
     @field_validator("paper_id")
     @classmethod

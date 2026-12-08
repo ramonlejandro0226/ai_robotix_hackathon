@@ -122,6 +122,8 @@ class Paper:
     pdf_figures: List[Dict[str, Any]] = field(default_factory=list)
     reporting_gaps: List[Any] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)  # source URLs, checksums, etc.
+    # Provenance of the claims: "llm" (extracted) or "manual" (``--claims-file``).
+    claims_source: str = "llm"
 
 
 # ---------------------------------------------------------------------------

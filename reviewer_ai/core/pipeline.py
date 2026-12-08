@@ -8,14 +8,14 @@ import shutil
 import tempfile
 from pathlib import Path
 from pathlib import PurePosixPath
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from reviewer_ai.config import settings
 from reviewer_ai.ingest.pdf_parser import parse_pdf
 from reviewer_ai.ingest.data_parser import parse_data_file
 from reviewer_ai.ingest.code_parser import parse_code_file
 from reviewer_ai.core.models import Paper, Claim, Verdict, Evidence, CollectionSummary
-from reviewer_ai.verification.claim_extractor import extract_claims
+from reviewer_ai.verification.claim_extractor import build_claims_from_manual, extract_claims
 from reviewer_ai.verification.textual_verifier import verify_claims
 from reviewer_ai.verification.code_data_verifier import verify_data_against_claims, verify_code_execution
 from reviewer_ai.output.dossier_writer import write_dossier
@@ -23,6 +23,25 @@ from reviewer_ai.output.summary_writer import write_collection_summary
 from reviewer_ai.llm.provider import chat_completion, get_embedding
 from reviewer_ai.llm.provider import _safe_error_summary
 from ai_reviewer.contracts import GapKind, ReportingGap
+
+
+def _load_claims_index(path: Path, papers_path: Path) -> Dict[str, List[Dict[str, Any]]]:
+    """Load a ``--claims-file`` payload into a ``{paper_id: [entries]}`` index."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    index: Dict[str, List[Dict[str, Any]]] = {}
+    if isinstance(payload, list):
+        folders = (
+            sorted([d for d in papers_path.iterdir() if d.is_dir()])
+            if papers_path.is_dir()
+            else []
+        )
+        if len(folders) == 1:
+            index[folders[0].name] = payload
+    elif isinstance(payload, dict):
+        for paper_id, entries in payload.items():
+            if isinstance(entries, list):
+                index[str(paper_id)] = entries
+    return index
 
 
 def run_full_review(
@@ -35,14 +54,23 @@ def run_full_review(
     embedding_model: str,
     sandbox_timeout: int = 30,
     offline: bool = False,
+    claims_file: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run the complete review pipeline on a directory of papers.
 
     Returns a dict with aggregated results.
+
+    ``claims_file`` (``--claims-file``) provides manual claims as
+    ``{ "<paper_id>": [ {claim...} ] }`` (or a single list for one-paper runs);
+    those papers skip LLM claim extraction entirely.
     """
     papers_path = Path(papers_dir).resolve()
     if not papers_path.is_dir():
         raise FileNotFoundError(f"Directorio de papers no encontrado: {papers_dir}")
+
+    claims_index: Dict[str, List[Dict[str, Any]]] = {}
+    if claims_file:
+        claims_index = _load_claims_index(Path(claims_file), papers_path)
 
     # Ensure output directories exist
     dossier_dir = output_base / "dossiers"
@@ -154,7 +182,28 @@ def run_full_review(
 
         # ── Phase 2: Extracción de claims ──
         print(f"   Fase 2: Extrayendo claims...")
-        if offline:
+        if claims_file and paper_id in claims_index and claims_index[paper_id]:
+            # Manual claims provided by the user via --claims-file: skip the
+            # LLM extraction channel for this paper.
+            manual_gaps: List[ReportingGap] = []
+            paper.claims = build_claims_from_manual(
+                [entry for entry in claims_index[paper_id] if isinstance(entry, dict)],
+                paper,
+                gaps=manual_gaps,
+            )
+            paper.reporting_gaps.extend(manual_gaps)
+            paper.claims_source = "manual"
+            if not paper.claims:
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "No valid claims were provided manually for this "
+                            "paper; the claims file was ignored."
+                        ),
+                    )
+                )
+        elif offline:
             paper.claims = []
             paper.reporting_gaps.append(
                 ReportingGap(
@@ -212,6 +261,17 @@ def run_full_review(
                 )
         else:
             paper.verdicts = []
+            if offline and paper.claims:
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "Offline mode skipped textual verification (LLM); "
+                            "the textual channel was not assessed. Only the "
+                            "deterministic data channel ran."
+                        ),
+                    )
+                )
 
         # ── Phase 4: Verificación de datos y código ──
         print(f"   Fase 4: Verificación de datos y código...")

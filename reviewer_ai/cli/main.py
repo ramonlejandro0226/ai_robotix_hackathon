@@ -63,6 +63,15 @@ def cli() -> None:
             "(LLM_CACHE=off; por defecto la CLI activa la caché)"
         ),
     )
+    review_parser.add_argument(
+        "--claims-file",
+        type=str,
+        default=None,
+        help=(
+            "Archivo JSON con claims manuales: {\"<paper_id>\": [ {claim} ] } "
+            "(o lista para un único paper). Sustituye la extracción por LLM."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -101,6 +110,7 @@ def _cmd_review(args: argparse.Namespace) -> None:
             embedding_model=settings.EMBEDDING_MODEL,
             sandbox_timeout=args.timeout,
             offline=args.offline,
+            claims_file=args.claims_file,
         )
     except Exception as e:
         print(f"❌ Error fatal durante la revisión: {e}")

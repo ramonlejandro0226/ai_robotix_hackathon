@@ -346,6 +346,7 @@ def _build_dossier(paper: Paper) -> PaperDossier:
         recommendation=recommendation,
         recommendation_confidence=confidence,
         data_code_check=data_code_check,
+        claims_source=paper.claims_source or "llm",
     )
 
 
@@ -361,6 +362,12 @@ def _render_dossier(paper: Paper, dossier: PaperDossier) -> str:
         f"# Dossier de revisión: {paper.paper_id}",
         "",
         f"**Paper ID:** {paper.paper_id}",
+        "",
+        (
+            "**Claims provided manually (not extracted by the system).**"
+            if dossier.claims_source == "manual"
+            else f"**Claims source:** {dossier.claims_source}"
+        ),
         "",
         "## Summary",
         "",
