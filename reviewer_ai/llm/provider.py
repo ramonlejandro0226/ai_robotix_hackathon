@@ -73,11 +73,22 @@ def _status_code(error: BaseException) -> int | None:
 
 
 def _is_auth_error(error: BaseException) -> bool:
+    """Classify an error as an authentication failure.
+
+    An explicit HTTP status code always wins: only 401/403 are auth failures,
+    so a 400 carrying ``API_KEY_INVALID`` is *not* re-labelled as auth.  When
+    no code is available, match exact provider phrases -- never bare numeric
+    substrings ("14031" or "5401abc" must not look like "403"/"401").
+    """
     code = _status_code(error)
-    if code in {401, 403}:
-        return True
+    if code is not None:
+        return code in {401, 403}
     text = str(error).casefold()
-    return "api_key_invalid" in text or "invalid api key" in text or "401" in text or "403" in text
+    return (
+        "api_key_invalid" in text
+        or "invalid api key" in text
+        or "permission denied" in text
+    )
 
 
 def _is_retryable(error: BaseException) -> bool:
