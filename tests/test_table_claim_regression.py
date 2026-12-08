@@ -13,6 +13,8 @@ from reviewer_ai.output.dossier_writer import write_dossier
 from reviewer_ai.core.pipeline import run_full_review
 from reviewer_ai.verification.code_data_verifier import (
     _apply_structured_correction,
+    _apply_documented_correction,
+    _extract_correction_targets,
     _resolve_claim_data_file,
     verify_data_against_claims,
 )
@@ -193,6 +195,73 @@ def test_multisheet_xlsx_is_ambiguous_without_sheet_hint(tmp_path: Path) -> None
     assert _resolve_claim_data_file(
         claim, {"data/supplementary_tables.xlsx": result}
     ) == []
+
+
+def test_extract_documented_correction_targets_handles_pasted_text() -> None:
+    meigs = (
+        "InTable2, publishedPValueshouldread4.6×10−5. "
+        "InFigure1,PanelA,the curves are incorrect."
+    )
+    targets = _extract_correction_targets(meigs)
+    assert "2" in targets["tables"]
+    assert "1A" in targets["figures"]
+    assert targets["structural_columns"] == []
+
+
+def test_real_correction_pdfs_extract_generic_targets() -> None:
+    root = Path(__file__).resolve().parents[1]
+    meigs_pdf = (
+        root
+        / "AI_Robotix_Hackathon_Papers"
+        / "01_Meigs_2008_Type_2_Diabetes"
+        / "supplements"
+        / "correction.pdf"
+    )
+    mathys_pdf = (
+        root
+        / "AI_Robotix_Hackathon_Papers"
+        / "05_Mathys_2019_Alzheimers_Single_Cell"
+        / "supplements"
+        / "author_correction.pdf"
+    )
+    meigs_text = "\n".join(
+        page.get_text("text") for page in pymupdf.open(str(meigs_pdf))
+    )
+    mathys_text = "\n".join(
+        page.get_text("text") for page in pymupdf.open(str(mathys_pdf))
+    )
+    meigs_targets = _extract_correction_targets(meigs_text)
+    mathys_targets = _extract_correction_targets(mathys_text)
+    assert "2" in meigs_targets["tables"]
+    assert "1A" in meigs_targets["figures"]
+    assert "S2" in mathys_targets["tables"]
+    assert {"early.pathology.mean", "late.pathology.mean"} <= set(
+        mathys_targets["structural_columns"]
+    )
+
+
+def test_extract_documented_correction_targets_for_inverted_columns() -> None:
+    mathys = (
+        "In Supplementary Table 2, for worksheets Ex, In, Ast, Oli, Opc and Mic, "
+        "the column labels early.pathology.mean and late.pathology.mean were inverted."
+    )
+    targets = _extract_correction_targets(mathys)
+    assert "S2" in targets["tables"]
+    assert {"Ex", "In", "Ast", "Oli", "Opc", "Mic"} <= set(targets["sheets"])
+    assert {"early.pathology.mean", "late.pathology.mean"} <= set(
+        targets["structural_columns"]
+    )
+
+
+def test_documented_correction_matches_claim_not_unrelated_claim() -> None:
+    text = "InTable2, the published P value shouldread4.6×10−5."
+    claim = Claim(claim_id="C-1", text="P=4.6e-5", page=1, table="Table 2")
+    unrelated = Claim(claim_id="C-2", text="P=0.01", page=1, table="Table 3")
+    matched, description = _apply_documented_correction(claim, text)
+    unrelated_match, _ = _apply_documented_correction(unrelated, text)
+    assert matched
+    assert "corregida" in description.casefold()
+    assert not unrelated_match
 
 
 def test_correction_requires_matching_table_and_unit() -> None:

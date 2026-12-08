@@ -338,6 +338,130 @@ def _check_internal_consistency(df: pd.DataFrame) -> List[str]:
 # Data verification
 # ---------------------------------------------------------------------------
 
+def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
+    """Extract generic corrected table/figure/sheet/column targets."""
+    text = re.sub(r"\s+", " ", correction_text or "")
+    compact = re.sub(r"\s+", "", text)
+    tables: set[str] = set()
+    figures: set[str] = set()
+    sheets: set[str] = set()
+    columns: set[str] = set()
+
+    for match in re.finditer(
+        r"(?is)Supplementary\s*(?:Table|Tabla)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        text,
+    ):
+        value = normalize_table_figure_id("Table " + match.group(1))
+        if value:
+            tables.add("S" + value if not value.upper().startswith("S") else value.upper())
+
+    for match in re.finditer(
+        r"(?is)(?:Table|Tabla)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        text,
+    ):
+        value = normalize_table_figure_id(match.group(1))
+        if value:
+            tables.add(value)
+
+    for match in re.finditer(
+        r"(?is)(?:Figure|Fig\.?|Figura)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        text,
+    ):
+        value = normalize_table_figure_id(match.group(1))
+        if value:
+            figures.add(value)
+    panel_match = re.search(
+        r"(?is)(?:Figure|Fig\.?|Figura)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)"
+        r"[\s,]*Panel\s*([A-Za-z])",
+        text,
+    )
+    if panel_match:
+        base = normalize_table_figure_id(panel_match.group(1)) or ""
+        figures.add((base + panel_match.group(2).upper()).upper())
+
+    # Tolerate pdf text with all whitespace removed.
+    for match in re.finditer(
+        r"(?i)(?:table|tabla)([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        compact,
+    ):
+        value = normalize_table_figure_id(match.group(1))
+        if value:
+            tables.add(value)
+    for match in re.finditer(
+        r"(?i)(?:figure|figura|fig)([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        compact,
+    ):
+        value = normalize_table_figure_id(match.group(1))
+        if value:
+            figures.add(value)
+
+    sheet_match = re.search(
+        r"(?is)worksheets?\s*(?:labelled|labeled|named)?\s*['’]?([^.;]+)",
+        text,
+    )
+    if sheet_match:
+        for sheet in re.findall(r"[A-Za-z][A-Za-z0-9_-]*", sheet_match.group(1)):
+            sheets.add(sheet)
+
+    for match in re.finditer(
+        r"(?i)\b([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+)\b",
+        text,
+    ):
+        candidate = match.group(1)
+        if candidate.casefold().endswith(".mean"):
+            columns.add(candidate)
+    column_text = re.sub(r"\.\s+", ".", text)
+    for match in re.finditer(
+        r"(?i)\b([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+)\b",
+        column_text,
+    ):
+        candidate = match.group(1)
+        if candidate.casefold().endswith(".mean"):
+            columns.add(candidate)
+
+    return {
+        "tables": sorted(tables),
+        "figures": sorted(figures),
+        "sheets": sorted(sheets),
+        "structural_columns": sorted(columns),
+    }
+
+
+def _apply_documented_correction(
+    claim: Claim,
+    correction_text: str,
+) -> tuple[bool, str]:
+    """Detect whether a correction document applies to this claim."""
+    targets = _extract_correction_targets(correction_text)
+    claimed_table = normalize_table_figure_id(claim.table)
+    claimed_figure = normalize_table_figure_id(claim.figure)
+
+    if claimed_table and claimed_table in targets["tables"]:
+        return True, (
+            "La fuente fue corregida para la misma tabla; el valor original "
+            "puede estar superado y debe evaluarse contra la corrección."
+        )
+    if claimed_figure and claimed_figure in targets["figures"]:
+        return True, (
+            "La fuente fue corregida para la misma figura; el valor original "
+            "puede estar superado y debe evaluarse contra la corrección."
+        )
+
+    if claim.column and claim.column in targets["structural_columns"]:
+        return True, (
+            "La fuente fue corregida estructuralmente: una columna usada por "
+            "el claim fue invertida o corregida."
+        )
+
+    if claim.data_file:
+        relative = claim.data_file.replace("\\", "/").lower()
+        if any(sheet.lower() in relative for sheet in targets["sheets"]):
+            return True, (
+                "La hoja o archivo indicado fue corregido estructuralmente."
+            )
+    return False, ""
+
+
 def _apply_structured_correction(claim: Claim, correction_text: str) -> Claim:
     """Apply a named-table/figure correction only when source and value match."""
     if not correction_text or not (claim.table or claim.figure):
@@ -425,6 +549,54 @@ def verify_data_against_claims(
     for claim in claims:
         resolved_claim = claim
         if paper.supplementary_text:
+            documented_match, documented_description = _apply_documented_correction(
+                claim, paper.supplementary_text
+            )
+            if documented_match:
+                correction_citation = ""
+                for supplement in paper.supplementary:
+                    if supplement.suffix.lower() == ".pdf":
+                        try:
+                            rel = supplement.resolve().relative_to(paper.path.resolve()).as_posix()
+                            correction_citation = make_paper_citation(
+                                paper.paper_id, file=rel, line_number=1
+                            )
+                            break
+                        except (ValueError, TypeError):
+                            continue
+                gap = ReportingGap(
+                    kind=GapKind.CONTRADICTORY_SOURCES,
+                    description=documented_description,
+                    citation=correction_citation or None,
+                )
+                paper.reporting_gaps.append(gap)
+                try:
+                    claim_citation = claim.trace_citation(paper.paper_id)
+                except (TypeError, ValueError):
+                    claim_citation = ""
+                verdicts.append(
+                    Verdict(
+                        status="inconclusive",
+                        confidence=0.25,
+                        evidence=Evidence(
+                            source=claim_citation,
+                            text=documented_description,
+                            location="correction",
+                        ),
+                        citation=claim_citation,
+                        notes=(
+                            "La fuente fue corregida; el valor original puede estar "
+                            "superado." + (
+                                f" Corrección: {correction_citation}"
+                                if correction_citation else ""
+                            )
+                        ),
+                        claim_id=claim.claim_id,
+                        channel="data",
+                        reporting_gaps=[gap],
+                    )
+                )
+                continue
             corrected_claim = _apply_structured_correction(
                 claim, paper.supplementary_text
             )

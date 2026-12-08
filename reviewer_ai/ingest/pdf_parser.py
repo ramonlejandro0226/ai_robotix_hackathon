@@ -29,9 +29,18 @@ def parse_pdf(pdf_path: Path) -> PDFParseResult:
     # --- Try pdfplumber first (better table extraction) ---
     try:
         with pdfplumber.open(str(pdf_path)) as pdf:
+            fitz_doc = None
+            try:
+                fitz_doc = pymupdf.open(str(pdf_path))
+            except Exception:
+                fitz_doc = None
             for i, page in enumerate(pdf.pages):
                 page_num = i + 1  # 1-based
                 text = page.extract_text(x_tolerance=2, char_tolerance=2) or ""
+                if fitz_doc is not None and i < len(fitz_doc):
+                    fitz_text = fitz_doc[i].get_text("text") or ""
+                    if fitz_text.count(" ") > text.count(" ") and len(fitz_text) >= len(text):
+                        text = fitz_text
                 result.page_texts[page_num] = text
                 result.full_text += f"\n--- PAGE {page_num} ---\n{text}\n"
 
@@ -56,6 +65,8 @@ def parse_pdf(pdf_path: Path) -> PDFParseResult:
                         "page": page_num,
                         "image_count": len(figs),
                     })
+            if fitz_doc is not None:
+                fitz_doc.close()
 
     except Exception:
         # Fallback: pymupdf (fitz) basic text extraction

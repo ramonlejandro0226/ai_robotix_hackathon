@@ -319,6 +319,16 @@ def _build_dossier(paper: Paper) -> PaperDossier:
                 "y proporcionar la tabla, cifra o denominador de origen?"
             )
         elif verdict.status is VerdictStatus.CANNOT_BE_ASSESSED:
+            correction_gaps = [
+                gap for gap in verdict.reporting_gaps
+                if gap.kind is GapKind.CONTRADICTORY_SOURCES
+            ]
+            if correction_gaps:
+                questions.append(
+                    f"¿Puede confirmar qué versión corregida corresponde a "
+                    f"{verdict.claim_id} y proporcionar el dato actualizado?"
+                )
+                continue
             questions.append(
                 f"¿Qué dato, archivo, página o denominador permite evaluar "
                 f"{verdict.claim_id}?"
