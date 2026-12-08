@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -271,11 +272,38 @@ def _cosine_similarity(left: List[float], right: List[float]) -> float:
 
 
 def _is_verbatim_quote(quote: object, source: str) -> bool:
-    return (
-        isinstance(quote, str)
-        and len(quote.strip()) >= 12
-        and quote.strip() in source
-    )
+    if not isinstance(quote, str):
+        return False
+
+    def normalize(value: str) -> str:
+        value = unicodedata.normalize("NFKC", value)
+        value = re.sub(r"(?<=\w)-\s*\n\s*(?=\w)", "", value)
+        value = value.translate(
+            str.maketrans(
+                {
+                    "\u2018": "'",
+                    "\u2019": "'",
+                    "\u201a": "'",
+                    "\u201b": "'",
+                    "\u201c": '"',
+                    "\u201d": '"',
+                    "\u201e": '"',
+                    "\u201f": '"',
+                    "\u2010": "-",
+                    "\u2011": "-",
+                    "\u2012": "-",
+                    "\u2013": "-",
+                    "\u2014": "-",
+                    "\u2212": "-",
+                }
+            )
+        )
+        return re.sub(r"\s+", " ", value).strip().casefold()
+
+    normalized_quote = normalize(quote)
+    if len(normalized_quote) < 12:
+        return False
+    return normalized_quote in normalize(source)
 
 
 def _embedding_is_configured() -> bool:

@@ -215,6 +215,48 @@ def test_fabricated_quote_is_not_used_as_evidence() -> None:
     assert GapKind.MISSING_EVIDENCE in _kinds(verdict)
 
 
+@pytest.mark.parametrize(
+    ("quote", "source"),
+    [
+        ("the result was 15% in the study", "The result was 15% in the\nstudy."),
+        ("the result was 15% in the study", "The result was 15% in the\nstu-\ndy."),
+        ("The ﬁnding was statistically significant", "The finding was statistically significant."),
+        ("“the result was 15% in the study.”", '"The result was 15% in the study.”'),
+    ],
+)
+def test_verbatim_quote_normalizes_pdf_text(quote: str, source: str) -> None:
+    assert textual_module._is_verbatim_quote(quote, source)
+
+
+def test_verbatim_quote_still_rejects_absent_text() -> None:
+    assert not textual_module._is_verbatim_quote(
+        "The result was 15% in the study",
+        "The result was 19% in the study.",
+    )
+
+
+def test_nonexistent_page_and_file_line_citations_remain_rejected(
+) -> None:
+    paper = _paper("\n--- PAGE 3 ---\nResults: HbA1c rose 15%.\n")
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=3)
+    citations = [
+        "[01_Meigs | pág. 99]",
+        "[01_Meigs | data/missing.csv:1]",
+    ]
+
+    for citation in citations:
+        with patch.object(
+            textual_module,
+            "chat_completion",
+            return_value=_verdict_payload(
+                evidence="Results: HbA1c rose 15%.", citation=citation
+            ),
+        ):
+            verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+        assert verdict.status == "inconclusive"
+        assert verdict.citation != citation
+
+
 def test_existing_figure_and_verbatim_quote_can_be_verified() -> None:
     paper = _paper(
         "\n--- PAGE 1 ---\nResults: Figure 2 illustrates that HbA1c rose 15%.\n"

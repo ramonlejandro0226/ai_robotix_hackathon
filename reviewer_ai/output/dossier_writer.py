@@ -36,7 +36,10 @@ def _source_evidence(paper: Paper, verdict: Verdict) -> Evidence | None:
     if not citation or not validate_citation_format(citation):
         return None
 
-    from reviewer_ai.verification.textual_verifier import _source_citations
+    from reviewer_ai.verification.textual_verifier import (
+        _is_verbatim_quote,
+        _source_citations,
+    )
 
     sources = _source_citations(paper)
     source_text = sources.get(citation)
@@ -47,10 +50,13 @@ def _source_evidence(paper: Paper, verdict: Verdict) -> Evidence | None:
         if page is not None:
             for candidate, candidate_text in sources.items():
                 candidate_parsed = parse_citation(candidate)
-                if candidate_parsed.get("page") == page and quote in candidate_text:
+                if (
+                    candidate_parsed.get("page") == page
+                    and _is_verbatim_quote(quote, candidate_text)
+                ):
                     source_text = candidate_text
                     break
-    if not source_text or not quote or quote not in source_text:
+    if not source_text or not quote or not _is_verbatim_quote(quote, source_text):
         return None
 
     parsed = parse_citation(citation)
