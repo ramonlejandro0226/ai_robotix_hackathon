@@ -166,3 +166,16 @@ def test_config_accepts_openai_compatible_choice(monkeypatch) -> None:
     # Restore a clean module for the rest of the suite.
     monkeypatch.undo()
     importlib.reload(config_module)
+
+
+def test_project_dotenv_overrides_stale_environment(monkeypatch, tmp_path) -> None:
+    """Editing ``.env`` must win over a shell variable left from another run."""
+    import reviewer_ai.config as config_module
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("LLM_PROVIDER=openai_compatible\n", encoding="utf-8")
+    monkeypatch.setenv("LLM_PROVIDER", "google")
+
+    config_module._load_env_file(env_file)
+
+    assert os.getenv("LLM_PROVIDER") == "openai_compatible"

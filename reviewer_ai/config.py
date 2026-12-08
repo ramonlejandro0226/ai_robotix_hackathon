@@ -10,7 +10,19 @@ from dotenv import load_dotenv
 
 # Load .env from project root (one level above reviewer_ai/)
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(_PROJECT_ROOT / ".env")
+
+
+def _load_env_file(path: Path) -> None:
+    """Load a ``.env`` file, letting it override stale shell variables.
+
+    A shell that still exports ``LLM_PROVIDER`` from an earlier run would
+    otherwise silently win, making edits to ``.env`` appear to do nothing.
+    """
+    if path.is_file():
+        load_dotenv(path, override=True)
+
+
+_load_env_file(_PROJECT_ROOT / ".env")
 
 
 def _get(key: str, default: str | None = None) -> str:
