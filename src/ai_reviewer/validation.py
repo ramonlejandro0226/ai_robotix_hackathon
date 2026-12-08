@@ -517,5 +517,10 @@ def derive_recommendation(
     else:
         recommendation = Recommendation.ACCEPT
 
-    confidence = sum(verdict.confidence for verdict in verdicts) / len(verdicts)
+    confidences = [
+        verdict.confidence
+        for verdict in verdicts
+        if verdict.confidence is not None
+    ]
+    confidence = sum(confidences) / len(confidences) if confidences else 0.0
     return recommendation, confidence

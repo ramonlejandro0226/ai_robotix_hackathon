@@ -80,6 +80,26 @@ def test_dossier_downgrades_unverifiable_legacy_evidence(tmp_path: Path) -> None
     assert "[paper_id | ...]" not in markdown
 
 
+def test_cannot_be_assessed_confidence_is_null_and_rendered_as_na(
+    tmp_path: Path,
+) -> None:
+    paper = _paper(
+        tmp_path,
+        "paper_no_evidence",
+        source_text="Results: The value was 15%.",
+        claim_text="The value was 15%.",
+        status="inconclusive",
+        quote="No verifiable quote is available.",
+    )
+
+    paths = write_dossier(paper, tmp_path / "outputs")
+    dossier = json.loads(paths["json"].read_text(encoding="utf-8"))
+
+    assert dossier["verdicts"][0]["status"] == "inconclusive"
+    assert dossier["verdicts"][0]["confidence"] is None
+    assert "- Confidence: n/a" in paths["markdown"].read_text(encoding="utf-8")
+
+
 def test_collection_summary_has_cited_conflicts_shared_data_and_gaps(
     tmp_path: Path,
 ) -> None:

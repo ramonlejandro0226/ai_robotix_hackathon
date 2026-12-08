@@ -185,7 +185,11 @@ def _to_contract_verdict(
         status=status,
         evidence=evidence,
         reporting_gaps=gaps,
-        confidence=verdict.confidence,
+        confidence=(
+            verdict.confidence
+            if status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}
+            else None
+        ),
         notes=verdict.notes,
     )
 
@@ -397,7 +401,12 @@ def _render_dossier(paper: Paper, dossier: PaperDossier) -> str:
                 lines.append(f"   - Evidence: “{item.quote}” {item.citation}")
             if verdict.notes:
                 lines.append(f"   - Notes: {verdict.notes}")
-            lines.append(f"   - Confidence: {verdict.confidence:.2f}")
+            confidence = (
+                f"{verdict.confidence:.2f}"
+                if verdict.confidence is not None
+                else "n/a"
+            )
+            lines.append(f"   - Confidence: {confidence}")
             lines.append("")
     else:
         lines.extend(["No claims could be assessed.", ""])
