@@ -23,6 +23,7 @@ per code file, with ``claim_id=""`` and ``channel="code"``.
 from __future__ import annotations
 
 import re
+import copy
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,7 +35,11 @@ from reviewer_ai.config import settings
 # Import the citation layer BEFORE any ``ai_reviewer`` module: it puts
 # ``src/`` on sys.path so the contract layer is importable from the legacy
 # package (the CLI runs with the repo root as CWD, not with ``pythonpath=src``).
-from reviewer_ai.core.citations import make_paper_citation, validate_citation_format
+from reviewer_ai.core.citations import (
+    make_paper_citation,
+    normalize_table_figure_id,
+    validate_citation_format,
+)
 from reviewer_ai.core.models import Claim, Evidence, Paper, Verdict
 from reviewer_ai.ingest.data_parser import parse_data_file
 from reviewer_ai.sandbox.executor import execute_code
@@ -126,6 +131,35 @@ def _recompute_values(
     return recomputed
 
 
+def _resolve_sheet_candidate(
+    claim: Claim,
+    name: str,
+    result: Any,
+) -> List[Tuple[str, Any]]:
+    """Resolve a named XLSX sheet; never choose one arbitrarily."""
+    sheets = getattr(result, "sheets", None)
+    if not sheets:
+        return [(name, result)]
+    hints = []
+    for value in (claim.table, claim.figure, claim.source_location):
+        if value:
+            hints.append(str(value).lower())
+    matches: dict[str, Any] = {}
+    for sheet_name, df in sheets.items():
+        sheet_lower = sheet_name.lower()
+        if any(
+            normalize_table_figure_id(hint)
+            and normalize_table_figure_id(hint).lower() in sheet_lower
+            for hint in hints
+        ):
+            matches[sheet_name] = df
+    if len(matches) == 1:
+        chosen = copy.copy(result)
+        chosen.df = next(iter(matches.values()))
+        return [(name + "#" + next(iter(matches)), chosen)]
+    return []
+
+
 def _resolve_claim_data_file(
     claim: Claim,
     data_files: Dict[str, Any],
@@ -138,7 +172,8 @@ def _resolve_claim_data_file(
             if explicit == name.lower() or explicit.endswith("/" + name.lower()) or name.lower().endswith(explicit):
                 candidates.append((name, result))
         if len(candidates) == 1:
-            return candidates
+            name, result = candidates[0]
+            return _resolve_sheet_candidate(claim, name, result)
         if len(candidates) > 1:
             return []
 
@@ -161,7 +196,8 @@ def _resolve_claim_data_file(
         ):
             hint_matches[name] = result
     if len(hint_matches) == 1:
-        return list(hint_matches.items())
+        name, result = next(iter(hint_matches.items()))
+        return _resolve_sheet_candidate(claim, name, result)
     if len(hint_matches) > 1:
         return []
 
@@ -171,19 +207,45 @@ def _resolve_claim_data_file(
         target = next(iter(extracted.values()), None)
     content_matches: Dict[str, Any] = {}
     if target is not None:
-        target_text = str(target).lower()
         for name, result in sorted(data_files.items()):
-            df = result.df
-            if df is None:
-                continue
-            text = df.astype(str).to_csv(index=False).lower()
-            if target_text in text:
+            dfs = getattr(result, "sheets", None)
+            frames = list(dfs.values()) if dfs else [getattr(result, "df", None)]
+            numeric_match = False
+            for df in frames:
+                if df is None:
+                    continue
+                for cell in df.to_numpy().ravel():
+                    try:
+                        value = float(cell)
+                    except (TypeError, ValueError):
+                        continue
+                    if abs(value - float(target)) <= 1e-12:
+                        numeric_match = True
+                        break
+                if numeric_match:
+                    break
+            if numeric_match:
                 content_matches[name] = result
     if len(content_matches) == 1:
         return list(content_matches.items())
     if len(data_files) == 1:
-        return list(sorted(data_files.items()))
+        name, result = next(iter(sorted(data_files.items())))
+        if getattr(result, "sheets", None):
+            return _resolve_sheet_candidate(claim, name, result)
+        return [(name, result)]
     return []
+
+
+def _decimal_places(value: Any) -> int:
+    text = str(value).strip().lower()
+    if "e" in text:
+        try:
+            return max(0, -int(text.split("e", 1)[1]))
+        except (TypeError, ValueError):
+            return 0
+    if "." not in text:
+        return 0
+    return len(text.rsplit(".", 1)[1])
 
 
 def _locate_reported_value(
@@ -191,33 +253,44 @@ def _locate_reported_value(
     df: pd.DataFrame,
     target: float,
 ) -> List[Tuple[float, int, str]]:
-    """Find an exact target in an explicitly requested row/column or named table."""
-    columns = list(df.columns)
-    if claim.column:
-        matching_cols = [
-            col for col in columns
+    """Resolve exactly one explicit cell, or one exact numeric cell only."""
+    if claim.row is not None or claim.column is not None:
+        if claim.row is None or claim.column is None:
+            return []
+        matching_columns = [
+            col for col in df.columns
             if str(col).strip().casefold() == str(claim.column).strip().casefold()
-            or str(claim.column).strip().casefold() in str(col).strip().casefold()
         ]
-    else:
-        matching_cols = columns
+        if len(matching_columns) != 1:
+            return []
+        if len(df.columns) == 0:
+            return []
+        row_label = str(claim.row).strip().casefold()
+        first_col = df.iloc[:, 0]
+        matching_rows = [
+            index for index, value in first_col.items()
+            if str(value).strip().casefold() == row_label
+        ]
+        if len(matching_rows) != 1:
+            return []
+        row_index = matching_rows[0]
+        col = matching_columns[0]
+        value = pd.to_numeric(pd.Series([df.loc[row_index, col]]), errors="coerce").iloc[0]
+        if pd.isna(value):
+            return []
+        row_text = ",".join(str(item) for item in df.loc[row_index].tolist())
+        return [(float(value), int(row_index) + 2, row_text)]
 
     matches: List[Tuple[float, int, str]] = []
     for row_index, row in df.iterrows():
-        row_text = ",".join(str(value) for value in row.tolist())
-        if claim.row is not None:
-            row_label = str(claim.row).strip().casefold()
-            labels = [str(value).strip().casefold() for value in row.tolist()]
-            if row_label not in labels:
-                continue
-        for col in matching_cols:
+        for col in df.columns:
             value = pd.to_numeric(pd.Series([row[col]]), errors="coerce").iloc[0]
             if pd.isna(value):
                 continue
-            if abs(float(value) - float(target)) <= 1e-6:
+            if abs(float(value) - float(target)) <= 1e-12:
+                row_text = ",".join(str(item) for item in row.tolist())
                 matches.append((float(value), int(row_index) + 2, row_text))
-                break
-    return matches
+    return matches if len(matches) == 1 else []
 
 
 def _check_internal_consistency(df: pd.DataFrame) -> List[str]:
@@ -264,6 +337,62 @@ def _check_internal_consistency(df: pd.DataFrame) -> List[str]:
 # Data verification
 # ---------------------------------------------------------------------------
 
+def _apply_structured_correction(claim: Claim, correction_text: str) -> Claim:
+    """Apply a named-table/figure correction only when source and value match."""
+    if not correction_text or not (claim.table or claim.figure):
+        return claim
+
+    normalized_target = None
+    if claim.table:
+        normalized_target = (
+            "table",
+            (normalize_table_figure_id(claim.table) or "").upper(),
+        )
+    elif claim.figure:
+        normalized_target = (
+            "figure",
+            (normalize_table_figure_id(claim.figure) or "").upper(),
+        )
+
+    id_pattern = re.compile(
+        r"(?is)(table|tabla|figure|fig\.?|figura)\s*"
+        r"([A-Za-z]?[0-9]+[A-Za-z0-9]*)"
+    )
+    marker_pattern = re.compile(
+        r"(?is)(?:should\s+read|should\s+be|replaced\s+by|corrected\s+to)"
+        r"\s*(-?\d+(?:\.\d+)?)"
+    )
+    for id_match in id_pattern.finditer(correction_text):
+        kind = "table" if id_match.group(1).lower() in {"table", "tabla"} else "figure"
+        label = normalize_table_figure_id(id_match.group(2)) or ""
+        if normalized_target != (kind, label.upper()):
+            continue
+        start = max(0, id_match.start() - 80)
+        end = min(len(correction_text), id_match.end() + 220)
+        segment = correction_text[start:end]
+        marker = marker_pattern.search(segment)
+        if not marker:
+            continue
+        new_value = float(marker.group(1))
+        if claim.reported_value is None:
+            continue
+        old_value = float(claim.reported_value)
+        numbers = [
+            float(value)
+            for value in re.findall(r"-?\d+(?:\.\d+)?", segment)
+        ]
+        if not any(abs(value - old_value) <= 1e-12 for value in numbers):
+            continue
+        if claim.unit:
+            unit = str(claim.unit).strip().casefold()
+            segment_lower = segment.casefold()
+            if unit in {"%", "percent", "percentage"}:
+                if "%" not in segment_lower and "percent" not in segment_lower:
+                    continue
+        if abs(new_value - old_value) > 1e-12:
+            return copy.replace(claim, reported_value=new_value)
+    return claim
+
 def verify_data_against_claims(
     paper: Paper,
     claims: List[Claim],
@@ -295,28 +424,21 @@ def verify_data_against_claims(
     for claim in claims:
         resolved_claim = claim
         if paper.supplementary_text:
-            correction = re.search(
-                r"(?i)correction|corrigendum|author correction",
-                paper.supplementary_text,
+            corrected_claim = _apply_structured_correction(
+                claim, paper.supplementary_text
             )
-            if correction:
-                source_hint = " ".join(
-                    str(value) for value in (
-                        claim.table, claim.figure, claim.source_location
-                    ) if value
-                )
-                if not source_hint or re.search(re.escape(source_hint), paper.supplementary_text, re.I):
-                    # A correction may replace the reported value; only apply
-                    # a same-unit numeric match from the correction text.
-                    unit_pattern = re.escape(claim.unit) if claim.unit else r"[A-Za-z%]+"
-                    corrected = re.search(
-                        r"(?i)(?:correct(?:ed)?|replacement|should be)\D*"
-                        r"(-?\d+(?:\.\d+)?)\s*" + unit_pattern,
-                        paper.supplementary_text,
+            if corrected_claim is not claim:
+                resolved_claim = corrected_claim
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.CONTRADICTORY_SOURCES,
+                        description=(
+                            "La corrección sustituye el valor original "
+                            f"{claim.reported_value} por {corrected_claim.reported_value} "
+                            "para la misma tabla o figura."
+                        ),
                     )
-                    if corrected:
-                        from dataclasses import replace
-                        resolved_claim = replace(claim, reported_value=float(corrected.group(1)))
+                )
         verdicts.append(_assess_claim_against_data(resolved_claim, data_files, paper.paper_id))
 
     return verdicts
@@ -328,7 +450,10 @@ def _assess_claim_against_data(
     paper_id: str,
 ) -> Verdict:
     """Produce the single data-channel verdict for one claim."""
-    citation = claim.trace_citation(paper_id)
+    try:
+        citation = claim.trace_citation(paper_id)
+    except (TypeError, ValueError):
+        citation = ""
     gaps: List[ReportingGap] = []
     if not citation:
         # No location known -> empty citation (never invent a page) + a gap.
@@ -420,18 +545,21 @@ def _assess_claim_against_data(
         df = result.df
         if df is None:
             continue
-        for key, target in reported.items():
-            found = _locate_reported_value(claim, df, target)
-            for value, line_number, row_text in found:
-                matches.append((name, value, line_number, row_text))
+        target = next(iter(reported.values()))
+        found = _locate_reported_value(claim, df, target)
+        for value, line_number, row_text in found:
+            matches.append((name, value, line_number, row_text))
 
-    if not matches:
-        fallback_wanted: set[str] = set(reported)
-        extracted_keys = set(_extract_reported_values(claim.text))
-        fallback_wanted.update(extracted_keys)
-        recomputed_all = _recompute_values(fallback_wanted, data_files)
-        for key, (value, source_name) in recomputed_all.items():
-            matches.append((source_name, value, 2, f"{key}: {value:g}"))
+    # Legacy compatibility: only a named percentage column may be used when
+    # the claim has no table/figure/location and no row/column at all.
+    if not matches and not any(
+        (claim.table, claim.figure, claim.source_location, claim.data_file, claim.row, claim.column)
+    ):
+        extracted = _extract_reported_values(claim.text)
+        if "percentage" in extracted:
+            recomputed_all = _recompute_values({"percentage"}, data_files)
+            for value, source_name in recomputed_all.values():
+                matches.append((source_name, value, 2, f"percentage: {value:g}"))
 
     if not matches:
         gaps.append(
@@ -458,6 +586,9 @@ def _assess_claim_against_data(
     unique_matches = list(dict.fromkeys(matches))
     source_name, recomputed_value, line_number, exact_line = unique_matches[0]
     reported_value = next(iter(reported.values()))
+    if claim.row is not None and claim.column is not None:
+        k = _decimal_places(claim.reported_value)
+        recomputed_value = round(recomputed_value, k)
     code_citation = _file_citation(paper_id, source_name)
     # Line 2+ is the actual CSV/XLSX export line; CSV files expose exact provenance.
     try:

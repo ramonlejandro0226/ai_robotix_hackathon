@@ -38,8 +38,18 @@ def _source_evidence(paper: Paper, verdict: Verdict) -> Evidence | None:
 
     from reviewer_ai.verification.textual_verifier import _source_citations
 
-    source_text = _source_citations(paper).get(citation)
+    sources = _source_citations(paper)
+    source_text = sources.get(citation)
     quote = verdict.evidence.text.strip()
+    if not source_text:
+        parsed = parse_citation(citation)
+        page = parsed.get("page")
+        if page is not None:
+            for candidate, candidate_text in sources.items():
+                candidate_parsed = parse_citation(candidate)
+                if candidate_parsed.get("page") == page and quote in candidate_text:
+                    source_text = candidate_text
+                    break
     if not source_text or not quote or quote not in source_text:
         return None
 
@@ -212,11 +222,14 @@ def _extract_paper_summary(paper: Paper) -> str:
     ]
     if claim_texts:
         summary = re.sub(r"\s+", " ", " ".join(claim_texts[:5])).strip()
-        citations = [
-            claim.trace_citation(paper.paper_id)
-            for claim in paper.claims[:5]
-            if claim.trace_citation(paper.paper_id)
-        ]
+        citations = []
+        for claim in paper.claims[:5]:
+            try:
+                traced = claim.trace_citation(paper.paper_id)
+            except (TypeError, ValueError):
+                traced = ""
+            if traced:
+                citations.append(traced)
         if citations:
             summary += " " + " ".join(dict.fromkeys(citations))
         while count_words(summary) > 150:

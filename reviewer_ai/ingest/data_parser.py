@@ -20,6 +20,7 @@ class DataFileResult:
         self.row_count: int = 0
         self.summary: str = ""  # free-form summary of what's in the file
         self.raw_meta: dict = {}
+        self.sheets: dict[str, pd.DataFrame] = {}
 
 
 def parse_data_file(filepath: Path) -> DataFileResult:
@@ -64,6 +65,7 @@ def _parse_excel(filepath: Path, result: DataFileResult) -> DataFileResult:
         # Use the first sheet as the main DataFrame
         if dfs:
             result.df = list(dfs.values())[0]
+            result.sheets = dfs
             result.columns = list(result.df.columns)
             result.row_count = len(result.df)
         else:

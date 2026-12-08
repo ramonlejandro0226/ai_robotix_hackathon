@@ -1,0 +1,314 @@
+from pathlib import Path
+from types import SimpleNamespace
+import json
+
+import pandas as pd
+import pymupdf
+
+from ai_reviewer.contracts import GapKind
+from reviewer_ai.core.citations import normalize_table_figure_id
+from reviewer_ai.core.models import Claim, Evidence, Paper, Verdict
+from reviewer_ai.output.dossier_writer import write_dossier
+from reviewer_ai.core.pipeline import run_full_review
+from reviewer_ai.verification.code_data_verifier import (
+    _apply_structured_correction,
+    _resolve_claim_data_file,
+    verify_data_against_claims,
+)
+
+
+def _paper(tmp_path: Path) -> Paper:
+    folder = tmp_path / "synthetic"
+    folder.mkdir()
+    pdf = folder / "paper.pdf"
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "Results: Table 3")
+    doc.save(str(pdf))
+    doc.close()
+    paper = Paper(paper_id="synthetic", path=folder, pdf_path=pdf)
+    paper.raw_text = "--- PAGE 1 ---\nResults: Table 3"
+    paper.pdf_page_numbers = [1]
+    data_dir = folder / "data"
+    data_dir.mkdir()
+    table = data_dir / "table_3_model_discrimination.csv"
+    table.write_text(
+        "model,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.581,0.01\n"
+        "Clinical risk factors,0.901,0.49\n",
+        encoding="utf-8",
+    )
+    paper.data_files = [table]
+    return paper
+
+
+def test_normalize_table_figure_ids() -> None:
+    cases = {
+        "Table 3": "3",
+        "Tabla 3": "3",
+        "Table 3.": "3",
+        "Figure 1B": "1B",
+        "Fig. 1b": "1B",
+        "Figura 1B": "1B",
+        "Supplementary Table S3": "S3",
+        None: None,
+        "": None,
+        "nonsense": None,
+    }
+    for raw, expected in cases.items():
+        assert normalize_table_figure_id(raw) == expected
+
+
+def test_meigs_table3_claim_cases(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+
+    equal = Claim(
+        claim_id="C-01",
+        text="Sex model c statistic is 0.581.",
+        page=1,
+        table="Table 3",
+        reported_value=0.581,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex",
+        column="c_statistic_with_score",
+    )
+    mismatch = Claim(
+        claim_id="C-02",
+        text="Sex model c statistic is 0.59.",
+        page=1,
+        table="Table 3",
+        reported_value=0.59,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex",
+        column="c_statistic_with_score",
+    )
+    no_location = Claim(
+        claim_id="C-03",
+        text="A c statistic is 0.59.",
+        page=1,
+        table="Table 3",
+        reported_value=0.59,
+        data_file="data/table_3_model_discrimination.csv",
+    )
+    p_mismatch = Claim(
+        claim_id="C-04",
+        text="Sex model p-value is 0.05.",
+        page=1,
+        table="Table 3",
+        reported_value=0.05,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex",
+        column="p_value_for_difference",
+    )
+
+    verdicts = verify_data_against_claims(
+        paper, [equal, mismatch, no_location, p_mismatch]
+    )
+    assert verdicts[0].status == "verified"
+    assert verdicts[1].status == "failed"
+    assert verdicts[2].status == "inconclusive"
+    assert verdicts[3].status == "failed"
+    assert "[synthetic | data/table_3_model_discrimination.csv:" in verdicts[1].notes
+    assert "[synthetic | pág. 1" in verdicts[1].notes
+
+
+def test_rounding_rule_and_missing_row_or_column(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+
+    rounded = Claim(
+        claim_id="C-01", text="0.58", page=1, table="Table 3",
+        reported_value=0.58,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex", column="c_statistic_with_score",
+    )
+    missing_row = Claim(
+        claim_id="C-02", text="0.581", page=1, table="Table 3",
+        reported_value=0.581,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Missing", column="c_statistic_with_score",
+    )
+    missing_column = Claim(
+        claim_id="C-03", text="0.581", page=1, table="Table 3",
+        reported_value=0.581,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex", column="missing_column",
+    )
+    verdicts = verify_data_against_claims(
+        paper, [rounded, missing_row, missing_column]
+    )
+    assert verdicts[0].status == "verified"
+    for verdict in verdicts[1:]:
+        assert verdict.status == "inconclusive"
+        assert any(g.kind is GapKind.MISSING_DATA for g in verdict.reporting_gaps)
+
+
+def test_numeric_content_match_does_not_use_substrings(tmp_path: Path) -> None:
+    paper_dir = tmp_path / "paper"
+    paper_dir.mkdir()
+    df = pd.DataFrame({"value": [1041, 0.50]})
+    result = SimpleNamespace(df=df)
+    claim = Claim(
+        claim_id="C-01",
+        text="41",
+        reported_value=41,
+        data_file="data.csv",
+        page=1,
+    )
+    assert _resolve_claim_data_file(claim, {"data.csv": result}) == [("data.csv", result)]
+
+    result2 = SimpleNamespace(df=pd.DataFrame({"value": [1041]}))
+    matches = []
+    for _, row in result2.df.iterrows():
+        for value in row.tolist():
+            try:
+                matches.append(abs(float(value) - 41.0) <= 1e-12)
+            except Exception:
+                pass
+    assert not any(matches)
+
+
+def test_multisheet_xlsx_is_ambiguous_without_sheet_hint(tmp_path: Path) -> None:
+    result = SimpleNamespace(
+        df=pd.DataFrame(),
+        sheets={
+            "Table S1": pd.DataFrame({"value": [1]}),
+            "Table S2": pd.DataFrame({"value": [2]}),
+        },
+    )
+    claim = Claim(
+        claim_id="C-01",
+        text="value 1",
+        reported_value=1,
+        data_file="supplementary_tables.xlsx",
+        table="Table S3",
+        page=1,
+    )
+    assert _resolve_claim_data_file(
+        claim, {"data/supplementary_tables.xlsx": result}
+    ) == []
+
+
+def test_correction_requires_matching_table_and_unit() -> None:
+    claim = Claim(
+        claim_id="C-01",
+        text="Sex c statistic 0.581",
+        table="Table 3",
+        reported_value=0.581,
+        unit="",
+        page=1,
+    )
+    correction_text = (
+        "Table 3 should read 0.619 instead of 0.581."
+    )
+    corrected = _apply_structured_correction(claim, correction_text)
+    assert corrected.reported_value == 0.619
+
+    unrelated = _apply_structured_correction(
+        Claim(
+            claim_id="C-02",
+            text="Figure 1B",
+            figure="Figure 1B",
+            reported_value=41,
+            page=1,
+        ),
+        "Table 3 should read 0.619 instead of 0.581.",
+    )
+    assert unrelated.reported_value == 41
+
+
+def test_problem_claim_ids_do_not_break_dossier(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+    paper.claims = [
+        Claim(
+            claim_id="C-01",
+            text="Table 3 reports 0.581.",
+            page=1,
+            table="Table 3",
+            figure="Figure 1B",
+            reported_value=0.581,
+            data_file="data/table_3_model_discrimination.csv",
+            row="Sex",
+            column="c_statistic_with_score",
+        )
+    ]
+    paper.verdicts = verify_data_against_claims(paper, paper.claims)
+    paths = write_dossier(paper, tmp_path / "out")
+    assert paths["json"].is_file()
+
+
+def test_mock_llm_integration_marks_cell_discrepancy_contradicted(
+    tmp_path: Path, monkeypatch
+) -> None:
+    papers = tmp_path / "papers"
+    folder = papers / "mock_paper"
+    folder.mkdir(parents=True)
+    doc = pymupdf.open()
+    claim_text = "Sex model c statistic is 0.59."
+    doc.new_page().insert_text((72, 72), "Table 3\n" + claim_text)
+    doc.save(str(folder / "paper.pdf"))
+    doc.close()
+    data_dir = folder / "data"
+    data_dir.mkdir()
+    (data_dir / "table_3_model_discrimination.csv").write_text(
+        "model,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.581,0.01\n",
+        encoding="utf-8",
+    )
+
+    def fake_chat(provider, model, messages, temperature=0.0, **kwargs):
+        prompt = messages[-1]["content"] if messages else ""
+        if "Extraer las afirmaciones" in prompt:
+            return json.dumps(
+                {
+                    "claim_id": "C-01",
+                    "text": claim_text,
+                    "page": 1,
+                    "section": "Results",
+                    "table": "Table 3",
+                    "reported_value": 0.59,
+                    "unit": "",
+                    "source_location": "Table 3",
+                    "data_file": "data/table_3_model_discrimination.csv",
+                    "row": "Sex",
+                    "column": "c_statistic_with_score",
+                }
+            )
+        return json.dumps(
+            {
+                "status": "inconclusive",
+                "confidence": 0.5,
+                "evidence": "",
+                "citation": "[mock_paper | pág. 1]",
+                "notes": "",
+            }
+        )
+
+    monkeypatch.setattr(
+        "reviewer_ai.verification.claim_extractor.chat_completion", fake_chat
+    )
+    monkeypatch.setattr(
+        "reviewer_ai.verification.textual_verifier.chat_completion", fake_chat
+    )
+    monkeypatch.setattr(
+        "reviewer_ai.verification.textual_verifier.get_embedding",
+        lambda provider, model, text: [1.0, 0.0],
+    )
+
+    output = tmp_path / "output"
+    run_full_review(
+        papers_dir=str(papers),
+        output_base=output,
+        llm_provider="openai",
+        llm_model="mock",
+        embedding_provider="openai",
+        embedding_model="mock",
+        offline=False,
+    )
+    dossier = json.loads(
+        (output / "dossiers" / "mock_paper.json").read_text(encoding="utf-8")
+    )
+    verdict = dossier["verdicts"][0]
+    assert verdict["status"] == "failed"
+    citations = " ".join(item["citation"] for item in verdict["evidence"])
+    citations += " " + verdict["notes"]
+    assert "[mock_paper | pág. 1" in citations
+    assert "[mock_paper | data/table_3_model_discrimination.csv:" in citations
