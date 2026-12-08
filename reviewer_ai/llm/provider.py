@@ -114,9 +114,64 @@ def _safe_error_summary(error: BaseException) -> str:
     return f"{status}: {text}" if text else status
 
 
-def _sleep_before_retry(attempt: int) -> None:
-    delay = min(8.0, 0.25 * (2 ** (attempt - 1)))
-    time.sleep(delay * (0.75 + random.random() * 0.5))
+#: Hard cap for any single retry wait, including provider-suggested delays.
+_RETRY_MAX_DELAY = 60.0
+
+
+def _retry_after_seconds(error: BaseException) -> Optional[float]:
+    """Provider-suggested wait: ``Retry-After`` header or "retry in Ns" text."""
+    response = getattr(error, "response", None)
+    headers = getattr(response, "headers", None) or getattr(error, "headers", None)
+    if headers:
+        try:
+            value = headers.get("Retry-After") or headers.get("retry-after")
+        except (AttributeError, TypeError):
+            value = None
+        if value is not None:
+            try:
+                seconds = float(str(value).strip())
+            except (TypeError, ValueError):
+                seconds = None
+            if seconds is not None and seconds >= 0:
+                return min(_RETRY_MAX_DELAY, seconds)
+
+    match = re.search(
+        r"(?i)\bretry\s+(?:after|in)\s+(\d+(?:\.\d+)?)\s*s\b", str(error)
+    )
+    if match:
+        try:
+            return min(_RETRY_MAX_DELAY, float(match.group(1)))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _retry_base_delay() -> float:
+    """Base wait in seconds; defaults to 2s and is configurable via ``.env``."""
+    try:
+        base = float(os.getenv("LLM_RETRY_BASE_SECONDS", "2"))
+    except (TypeError, ValueError):
+        base = 2.0
+    return base if base > 0 else 2.0
+
+
+def _sleep_before_retry(
+    attempt: int, error: Optional[BaseException] = None
+) -> None:
+    """Wait before retry ``attempt`` (1-based).
+
+    A provider hint (``Retry-After`` / "retry in Ns") is honoured exactly and
+    capped at 60s.  Otherwise use bounded exponential backoff from a
+    configurable 2s base with jitter, never sleeping more than 60s.
+    """
+    if error is not None:
+        hinted = _retry_after_seconds(error)
+        if hinted is not None:
+            time.sleep(hinted)
+            return
+    delay = min(_RETRY_MAX_DELAY, _retry_base_delay() * (2 ** (attempt - 1)))
+    jittered = delay * (0.75 + random.random() * 0.5)
+    time.sleep(min(_RETRY_MAX_DELAY, jittered))
 
 
 def _retry_call(call, *, max_attempts: Optional[int] = None):
@@ -134,7 +189,7 @@ def _retry_call(call, *, max_attempts: Optional[int] = None):
             last_error = error
             if _is_auth_error(error) or not _is_retryable(error) or attempt >= max_attempts:
                 raise
-            _sleep_before_retry(attempt)
+            _sleep_before_retry(attempt, error)
     if last_error is not None:
         raise last_error
     raise RuntimeError("LLM retry wrapper exhausted without an error")

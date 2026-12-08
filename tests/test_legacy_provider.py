@@ -115,7 +115,7 @@ def test_openai_429_retries_then_succeeds(monkeypatch) -> None:
         SDKStatusError(429, "rate limit"),
         success,
     ]
-    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda attempt: None, raising=False)
+    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda *args, **kwargs: None, raising=False)
     with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch(
         "reviewer_ai.llm.provider.openai.OpenAI", return_value=client
     ):
@@ -128,7 +128,7 @@ def test_openai_401_does_not_retry(monkeypatch) -> None:
     client = MagicMock()
     auth_error = SDKStatusError(401, "API_KEY_INVALID")
     client.chat.completions.create.side_effect = auth_error
-    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda attempt: None, raising=False)
+    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda *args, **kwargs: None, raising=False)
     with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch(
         "reviewer_ai.llm.provider.openai.OpenAI", return_value=client
     ):
