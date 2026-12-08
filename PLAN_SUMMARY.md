@@ -332,3 +332,46 @@ Verificación final:
   auditoría de citas/veredictos de `outputs_prueba` no aplica.
 - Pendiente: una clave válida y model IDs aceptados por el provider para
   ejecutar y auditar una revisión real con claims.
+
+### Fase 10 — robustez de parsing, caché y claims manuales ✅
+
+Cinco pasos, cada uno con tests escritos antes del arreglo y un commit
+independiente. La suite pasó de **252** a **281 tests verdes** (29 regresiones
+nuevas), sin debilitar aserciones existentes.
+
+| Paso | Cambio | Commit |
+|------|--------|--------|
+| 1 | `reviewer_ai/llm/json_utils.py::parse_llm_json` acepta JSONL, arrays y bloques cercados; recupera objetos individuales con `raw_decode` y nunca lanza. Extracción y verificación textual lo usan. | `ac32ef8` |
+| 2 | Caché en disco de chat y embeddings con clave sha256 sobre proveedor/modelo/mensajes/temperatura/max_tokens; escritura atómica, archivos corruptos ignorados, `LLM_CACHE`/`LLM_CACHE_DIR`, `--no-cache` en la CLI. | `cb2cc99` |
+| 3 | `--claims-file` con claims manuales validados por `ExtractedClaim`; los inválidos se descartan con gap; los papers no listados conservan la extracción normal; dossiers marcan `claims_source=manual`; offline registra que el canal textual no se evaluó. | `abb6068` |
+
+- El parser tolerante cubre respuestas con ```json ... ```, arrays de objetos,
+  varios objetos JSONL y texto basura alrededor; si no hay objeto recuperable
+  devuelve `[]`.
+- La caché solo cachea embeddings de endpoint (el fallback local determinista
+  no se cachea), omite respuestas vacías y no propaga errores de E/S.
+- El caso Meigs Tabla 3 se cubrió con claims manuales: `0.581` en la fila `Sex`
+  y columna `c_statistic_with_score` → `Verified`; `0.59` → `Contradicted`.
+- Un bug de estado entre tests (la CLI dejaba `LLM_CACHE=on` en el entorno) se
+  corrigió guardando y restaurando el valor previo.
+- Verificación: `python3 -m pytest -q` → **281 passed**; suite adversarial →
+  **11 passed**.
+
+#### Pasos 4–5 — documentación, ejemplos y corrida live ✅
+
+- `README.md` en español con instalación, configuración (incluidas
+  `LLM_CACHE`/`LLM_CACHE_DIR`), uso con `--offline`, `--no-cache` y
+  `--claims-file`, formato de salida, estados, arquitectura, tests y
+  limitaciones.
+- `examples/README.md` + `examples/scripts/export_examples.py`: exporta
+  `dossiers/` y `summary/` de cada `outputs*` a `examples/`, sin copiar `.env`,
+  logs ni caché. Los ejemplos incluyen las salidas offline de los 5 papers y la
+  corrida live del paper 01.
+- La corrida live del paper 01 (`una_prueba`, endpoint local
+  `openai_compatible`/Ollama) terminó sin errores: **9 claims extraídas**, todas
+  `Cannot be assessed` (0 `Verified`, 0 `Contradicted`), con citas de página
+  reales y brechas explícitas. No se inventaron veredictos ni se registraron
+  secretos.
+- Verificación final: `python3 -m pytest -q` → **281 passed**; suite adversarial
+  → **11 passed**; `git diff --check` limpio; escaneo de secretos en las salidas
+  sin coincidencias.

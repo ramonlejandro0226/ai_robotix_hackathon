@@ -1,0 +1,35 @@
+{
+  "paper_id": "03_Strittmatter_1993_APOE_Alzheimers",
+  "summary": "Apolipoprotein E is immunochemically local- complement factors, and immunoglobulins (12). These pro- ized to the senile plaques, vascular amyloid, and neuroflbril- teins, as well as the ,BA4 amyloid peptide, are also found lary tangles ofAlzheimer diwase. In vitro, apolipoprotein E in surrounding cerebral vesselsinAlzheimerdisease, producing cerebrospinalfluidbindstosynthetic13A4peptide(theprimary the \"congophilic angiopathy\" (12). The mechanism of as- constituent ofthe senile plaque) with high avidity. Amino acids sembly and the putative role in pathogenesis of the senile 12-28 of the flA4 peptide are required. The gene for apolipo- plaque and congophilic angiopathy are not known. protein E is located on chromosome 19q13.2, within the region The avidity and specificity of protein binding to 8A4 previously associated with linkage of late-onset familial Alz- peptide immobilized on a membrane support can be exam- heimer diseas. Analysis of apolipoprotein E alleles in Alzhei- ined [03_Strittmatter_1993_APOE_Alzheimers | pág. 1, sección Abstract]",
+  "verdicts": [],
+  "reporting_gaps": [
+    {
+      "kind": "missing_code",
+      "description": "No code files found in 03_Strittmatter_1993_APOE_Alzheimers",
+      "citation": null
+    },
+    {
+      "kind": "missing_evidence",
+      "description": "Offline mode skipped LLM claim extraction; no claims were generated or verified.",
+      "citation": null
+    }
+  ],
+  "documented_problems": [],
+  "missing_information": [
+    {
+      "kind": "missing_code",
+      "description": "No code files found in 03_Strittmatter_1993_APOE_Alzheimers",
+      "citation": null
+    },
+    {
+      "kind": "missing_evidence",
+      "description": "Offline mode skipped LLM claim extraction; no claims were generated or verified.",
+      "citation": null
+    }
+  ],
+  "questions_for_authors": [],
+  "recommendation": "Major revision",
+  "recommendation_confidence": 0.0,
+  "data_code_check": "cannot_be_assessed",
+  "claims_source": "llm"
+}

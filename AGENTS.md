@@ -8,7 +8,7 @@
 | `python3 -m pytest -q` | Green gate: suite actual debe quedar verde |
 | `.\.venv\Scripts\python.exe -m pytest -q` | Green gate obligatorio en Windows |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
-| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs [--offline]` | Review the 5 practice papers; live mode needs a valid API key and model IDs |
+| `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs [--offline] [--no-cache] [--claims-file claims.json]` | Review the 5 practice papers; live mode needs a valid API key and model IDs |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
 
 ## Project Structure
@@ -20,6 +20,8 @@
 | `reviewer_ai/` | Legacy pipeline (dataclasses, not Pydantic). Do not migrate it silently |
 | `AI_Robotix_Hackathon_Papers/` | 5 practice papers: 01-Meigs, 02-Cohen, 03-Strittmatter, 04-Parsons, 05-Mathys |
 | `outputs/` | Generated outputs: `dossiers/`, `summary/`, `logs/` |
+| `examples/` | Snapshot de dossiers/resumen generados + `scripts/export_examples.py` para regenerarlos |
+| `README.md` | Guía de usuario en español: instalación, configuración, uso, salidas y limitaciones |
 | `opencode.json` | Defines the `test-builder` and `red-team-breaker` subagents and their permissions |
 | `pytest.ini` | `testpaths = tests`, `pythonpath = src .`, custom markers |
 | `requirements.txt` | 20+ deps incl. pymupdf, pandas, openai, anthropic, google-genai, pydantic, pytest |
@@ -32,8 +34,11 @@
 - Phases 1–3 are implemented: validation, legacy fixes, and page/section retrieval with citations checked against extracted, existing sources. Positive/negative textual verdicts require an exact quote; figures/tables are accepted only when extracted from the actual PDF.
 - Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, gaps, and evidence needed.
 - Phase 5 is implemented: `--offline` completes ingestion and validated output without LLM calls or executing code files; it records that claims and code were not assessed. `tests/test_pipeline.py` covers mocked-LLM and offline CLI runs.
+- LLM responses are parsed tolerantly (`reviewer_ai/llm/json_utils.py`): JSONL, arrays and fenced blocks are accepted and per-object recovery is used; malformed responses never raise. Chat and endpoint embeddings have an opt-in disk cache (`LLM_CACHE`, `LLM_CACHE_DIR`, `--no-cache`).
+- `--claims-file` accepts manual claims (`{paper_id: [...]}` or a list for a single paper), validates them with `ExtractedClaim`, discards invalid entries with a reporting gap, and marks dossiers with `claims_source=manual`. Papers not listed keep normal LLM extraction; offline runs record that the textual channel was not assessed.
 - The live five-paper run was attempted, but the configured Google key was rejected. It wrote five honest 0-claim dossiers with no `Verified` findings. A usable key is still needed for a real manual review of those papers.
 - A later single-paper live attempt (paper 01) was also rejected with HTTP 400 `API_KEY_INVALID`; it produced a 0-claim dossier, did not retry the auth failure, and logged no secret.
+- A live single-paper run against the locally configured `openai_compatible` endpoint (Ollama, 2026-12-08) completed normally: 9 claims extracted, all `Cannot be assessed` (0 `Verified`, 0 `Contradicted`). The local model supplied no literal evidence/provenance, so no positive verdict was fabricated. The run is captured in `examples/outputs_prueba/`.
 - Numeric claims now carry optional structured provenance (`reported_value`, `unit`, `source_location`, `data_file`, `row`, `column`) and are Pydantic-validated. Ambiguous or missing data files degrade to `Cannot be assessed`.
 - Data verification resolves named tables/figures or exact candidate cells; arbitrary column means do not create `Verified` verdicts.
 - Offline dossiers use an extractive abstract summary and explicit insufficient-evidence recommendation confidence.
@@ -108,6 +113,9 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 | **Output is dual format** | Every paper gets `outputs/dossiers/<id>.md` (human) + `.json` (structured for `collection_summary.py`/`validation`) |
 | **Claims may be 0 without API key** | Phase 2 (claim extraction) fails gracefully; dossiers will show 0 claims until API is configured |
 | **Pipeline is idempotent** | Re-running overwrites existing outputs; safe to re-run after fixing config |
+| **CLI cache defaults to on** | `LLM_CACHE=on` unless `--no-cache`; the CLI restores the previous env value after the run. Tests must not leak `LLM_CACHE` between cases |
+| **Manual claims must be literal** | `--claims-file` entries are validated; a positive data verdict still needs the claim quote to exist in the paper text, otherwise the dossier downgrades it |
+| **Regenerate examples after output changes** | `python3 examples/scripts/export_examples.py` copies `outputs*/dossiers` + `summary` into `examples/` |
 
 ## File Finder Quick Reference
 
@@ -127,6 +135,11 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 | Code file parsing (.py/.R/.ipynb/.rda/.Rd) | `reviewer_ai/ingest/code_parser.py` — `parse_code_file()` |
 | Sandbox exec (30s timeout) | `reviewer_ai/sandbox/executor.py` — `execute_code()` |
 | Claim extraction prompt | `reviewer_ai/llm/provider.py` — `PROMPT_EXTRACT_CLAIMS` |
+| Tolerant LLM JSON parsing | `reviewer_ai/llm/json_utils.py` — `parse_llm_json()` |
+| Disk response cache | `reviewer_ai/llm/provider.py` — `_cache_key()`/`_cache_get()`/`_cache_set()` |
+| Manual claims builder | `reviewer_ai/verification/claim_extractor.py` — `build_claims_from_manual()` |
+| Cache / JSON / claims tests | `tests/test_llm_cache.py`, `tests/test_llm_json_utils.py`, `tests/test_claims_file.py` |
+| Examples exporter | `examples/scripts/export_examples.py` |
 | Textual verifier prompt | `reviewer_ai/verification/textual_verifier.py` — `PROMPT_VERDICT` |
 | Dossier writer (MD + JSON) | `reviewer_ai/output/dossier_writer.py` — `write_dossier()` |
 | Collection summary writer | `reviewer_ai/output/summary_writer.py` — `write_collection_summary()` |

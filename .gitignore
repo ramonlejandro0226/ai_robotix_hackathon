@@ -15,6 +15,11 @@ outputs_offline/
 outputs_prueba/
 una_prueba/
 
+# ...but keep the snapshots committed under examples/
+!examples/outputs/
+!examples/outputs_offline/
+!examples/outputs_prueba/
+
 # LLM response cache
 .llm_cache/
 
