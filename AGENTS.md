@@ -35,6 +35,10 @@
 - Numeric claims now carry optional structured provenance (`reported_value`, `unit`, `source_location`, `data_file`, `row`, `column`) and are Pydantic-validated. Ambiguous or missing data files degrade to `Cannot be assessed`.
 - Data verification resolves named tables/figures or exact candidate cells; arbitrary column means do not create `Verified` verdicts.
 - Offline dossiers use an extractive abstract summary and explicit insufficient-evidence recommendation confidence.
+- Table and figure labels extracted by the LLM are normalized by `normalize_table_figure_id()`; malformed labels downgrade to no citation instead of raising.
+- Numeric claims with row/column provenance compare the indicated cell with explicit decimal rounding; 0.58 may match 0.581 but 0.59 contradicts it.
+- Data files and XLSX sheets must resolve unambiguously. Arbitrary column means are not verdict evidence.
+- Named supplements are parsed as directed corrections only when the table/figure and old value match.
 - The environment only has Python 3.15.2; `python3 -m pip check` reports no broken requirements, and a clean `.venv` installation from `requirements.txt` succeeded.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.

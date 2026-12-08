@@ -252,3 +252,25 @@ válidos. Sin ella, el CLI offline y los mocks son la única verificación activ
 El intento limitado al paper 01 fue realizado con el venv limpio y el adaptador
 corregido; Google respondió `API_KEY_INVALID`, por lo que no se generaron claims
 reales ni se presentó ningún veredicto como Verified.
+
+### Fase 7 — normalización de Table/Figure y celdas deterministas ✅
+
+- Añadida `normalize_table_figure_id()` para convertir etiquetas del LLM a IDs
+  canónicos (`3`, `1B`, `S3`) y devolver `None` ante basura o vacío.
+- `Claim.trace_citation()` normaliza defensivamente y nunca lanza `ValueError`;
+  dossier y data verifier protegen todas las llamadas.
+- El prompt incluye el inventario real de datos con cabeceras y primeras etiquetas,
+  y pide literalidad para `data_file`, `row` y `column`.
+- La verificación numérica lee la celda indicada y aplica redondeo según los
+  decimales reportados. Fila/columna inexistentes o ambiguas quedan como
+  `Cannot be assessed`.
+- La coincidencia por contenido usa valores numéricos, no subcadenas de texto.
+  XLSX multi-hoja requiere hint inequívoco de hoja.
+- Las correcciones de suplementos sólo se aplican a la tabla/figura nombrada y
+  al valor antiguo reportado; pasajes sueltos no sustituyen claims.
+- Añadidos tests de normalización, Tabla 3 de Meigs, redondeo, ambigüedad,
+  correcciones, contenido numérico, XLSX y integración con LLM mockeado.
+
+**Pendiente live:** la clave Google configurada fue rechazada con
+`API_KEY_INVALID`; no existe una clave/modelo confirmado para una revisión real
+del paper 01.
