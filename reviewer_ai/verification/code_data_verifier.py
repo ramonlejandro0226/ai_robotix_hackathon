@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import re
 import copy
+import dataclasses
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -390,7 +391,7 @@ def _apply_structured_correction(claim: Claim, correction_text: str) -> Claim:
                 if "%" not in segment_lower and "percent" not in segment_lower:
                     continue
         if abs(new_value - old_value) > 1e-12:
-            return copy.replace(claim, reported_value=new_value)
+            return dataclasses.replace(claim, reported_value=new_value)
     return claim
 
 def verify_data_against_claims(

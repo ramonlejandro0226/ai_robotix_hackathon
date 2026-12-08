@@ -4,6 +4,7 @@ import json
 
 import pandas as pd
 import pymupdf
+import inspect
 
 from ai_reviewer.contracts import GapKind
 from reviewer_ai.core.citations import normalize_table_figure_id
@@ -15,6 +16,7 @@ from reviewer_ai.verification.code_data_verifier import (
     _resolve_claim_data_file,
     verify_data_against_claims,
 )
+import reviewer_ai.verification.code_data_verifier as code_data_verifier
 
 
 def _paper(tmp_path: Path) -> Paper:
@@ -39,6 +41,12 @@ def _paper(tmp_path: Path) -> Paper:
     )
     paper.data_files = [table]
     return paper
+
+
+def test_code_verifier_uses_python310_compatible_replace() -> None:
+    source = inspect.getsource(code_data_verifier)
+    assert "copy.replace(" not in source
+    assert "dataclasses.replace(" in source
 
 
 def test_normalize_table_figure_ids() -> None:
