@@ -194,3 +194,49 @@ def test_llm_max_attempts_from_env_is_respected(monkeypatch) -> None:
 
     assert len(calls) == 3
     assert sleep_attempts == [1, 2]
+
+
+# ---------------------------------------------------------------------------
+# Step 3: status-code fallback and secret sanitization
+# ---------------------------------------------------------------------------
+
+
+def test_status_code_reads_google_style_code_attribute(no_retry_sleep) -> None:
+    error = StatusError(None, "quota exceeded", code=503)
+
+    assert provider._status_code(error) == 503
+
+    calls: list[int] = []
+
+    def call():
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return "ok"
+
+    assert provider._retry_call(call, max_attempts=3) == "ok"
+    assert len(calls) == 2
+
+
+def test_status_code_ignores_non_http_code_attribute() -> None:
+    assert provider._status_code(StatusError(None, "boom", code=5401)) is None
+    assert provider._status_code(StatusError(None, "boom", code="invalid")) is None
+
+
+@pytest.mark.parametrize(
+    "message, secret",
+    [
+        ("Authorization: Bearer tok_999", "tok_999"),
+        ("authorization = Bearer tok_999", "tok_999"),
+        ("Authorization: tok_999", "tok_999"),
+        ('api_key="sk-live-abc123"', "sk-live-abc123"),
+        ("api_key=sk-live-abc123", "sk-live-abc123"),
+        ("AIzaSyD-1234567890", "AIzaSyD-1234567890"),
+        ("sk-proj-abc_DEF-123", "sk-proj-abc_DEF-123"),
+    ],
+)
+def test_error_summary_redacts_secrets(message: str, secret: str) -> None:
+    summary = provider._safe_error_summary(StatusError(429, message))
+
+    assert secret not in summary
+    assert "[redacted]" in summary

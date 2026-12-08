@@ -62,14 +62,31 @@ if genai is not None:
         setattr(genai, "GenerativeModel", _GenerativeModel)
 
 
-def _status_code(error: BaseException) -> int | None:
-    code = getattr(error, "status_code", None)
-    if code is None:
-        code = getattr(getattr(error, "response", None), "status_code", None)
+def _valid_http_code(value: object) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
     try:
-        return int(code) if code is not None else None
+        code = int(value)
     except (TypeError, ValueError):
         return None
+    return code if 100 <= code <= 599 else None
+
+
+def _status_code(error: BaseException) -> int | None:
+    """Resolve an HTTP status code from the common SDK error shapes.
+
+    ``google-genai`` raises exceptions exposing ``.code`` instead of
+    ``.status_code``; only integer values in the valid HTTP range are used.
+    """
+    for candidate in (
+        getattr(error, "status_code", None),
+        getattr(getattr(error, "response", None), "status_code", None),
+        getattr(error, "code", None),
+    ):
+        code = _valid_http_code(candidate)
+        if code is not None:
+            return code
+    return None
 
 
 def _is_auth_error(error: BaseException) -> bool:
@@ -104,7 +121,25 @@ def _is_retryable(error: BaseException) -> bool:
 
 def _safe_error_summary(error: BaseException) -> str:
     code = _status_code(error)
-    text = re.sub(r"(?i)(api[_ -]?key|bearer|authorization)[=: ]+\S+", "[redacted]", str(error))
+    text = str(error)
+    # "Bearer <token>" (also inside "Authorization: Bearer <token>").
+    text = re.sub(
+        r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer [redacted]", text
+    )
+    # "Authorization: <token>" / "authorization=<token>".
+    text = re.sub(
+        r"(?i)\bAuthorization\s*[:=]\s*(?:Bearer\s+)?"
+        r"['\"]?[A-Za-z0-9._~+/=-]+['\"]?",
+        "Authorization: [redacted]",
+        text,
+    )
+    # Named keys/tokens, including quoted values.
+    text = re.sub(
+        r"(?i)\b(api[_ -]?key|access[_ -]?token|secret)\s*[:=]\s*"
+        r"['\"]?[^\s,'\"]*['\"]?",
+        lambda match: f"{match.group(1)}=[redacted]",
+        text,
+    )
     text = re.sub(r"(?i)sk-[A-Za-z0-9_-]+", "[redacted]", text)
     text = re.sub(r"(?i)AIza[A-Za-z0-9_-]+", "[redacted]", text)
     text = re.sub(r"\s+", " ", text).strip()
