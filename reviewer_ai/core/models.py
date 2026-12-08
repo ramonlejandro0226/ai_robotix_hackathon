@@ -8,7 +8,11 @@ from typing import Literal, Optional, List, Dict, Any
 
 import json
 
-from reviewer_ai.core.citations import format_citation, validate_citation_format
+from reviewer_ai.core.citations import (
+    format_citation,
+    normalize_table_figure_id,
+    validate_citation_format,
+)
 
 try:  # pragma: no cover - src/ is always on the path under pytest
     from ai_reviewer.contracts import ReportingGap
@@ -53,13 +57,18 @@ class Claim:
             return self.citation
         if self.page is None:
             return ""
-        return format_citation(
-            paper_id,
-            page=self.page,
-            section=self.section,
-            figure=self.figure,
-            table=self.table,
-        )
+        figure = normalize_table_figure_id(self.figure)
+        table = normalize_table_figure_id(self.table)
+        try:
+            return format_citation(
+                paper_id,
+                page=self.page,
+                section=self.section,
+                figure=figure,
+                table=table,
+            )
+        except (TypeError, ValueError):
+            return ""
 
 
 @dataclass

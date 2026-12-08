@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import List, Optional, Tuple
 from pydantic import ValidationError
+import pandas as pd
 
 # ``reviewer_ai.core.citations`` (imported via ``reviewer_ai.core.models``)
 # puts ``src/`` on ``sys.path`` before ``ai_reviewer.contracts`` resolves.
 from reviewer_ai.core.models import Claim, Paper
+from reviewer_ai.core.citations import normalize_table_figure_id
 from ai_reviewer.contracts import ExtractedClaim, GapKind, ReportingGap
 from reviewer_ai.llm.provider import chat_completion, PROMPT_EXTRACT_CLAIMS
 
@@ -82,6 +85,111 @@ def _take_pages_within_budget(raw_text: str) -> Tuple[str, bool]:
     return "".join(taken), truncated
 
 
+def _build_data_context(paper: Paper, max_chars: int = 4000) -> str:
+    """List real data filenames, headers and first-column labels for extraction."""
+    lines: list[str] = []
+    for path in sorted(paper.data_files):
+        try:
+            relative = path.resolve().relative_to(paper.path.resolve()).as_posix()
+        except ValueError:
+            relative = path.name
+        ext = path.suffix.lower()
+        if ext == ".csv":
+            df = pd.read_csv(path, dtype=str, nrows=20)
+            lines.append(
+                f"{relative} | columns={list(df.columns)!r} | "
+                f"first_column={df.iloc[:, 0].dropna().astype(str).head(10).tolist()!r}"
+            )
+        elif ext in {".xlsx", ".xls"}:
+            try:
+                sheets = pd.read_excel(path, sheet_name=None, dtype=str)
+                for sheet_name, df in sheets.items():
+                    if df.empty:
+                        continue
+                    lines.append(
+                        f"{relative}#{sheet_name} | columns={list(df.columns)!r} | "
+                        f"first_column={df.iloc[:, 0].dropna().astype(str).head(10).tolist()!r}"
+                    )
+            except Exception:
+                continue
+    context = "\n".join(lines)
+    return context[:max_chars]
+
+
+def _validate_structured_fields(
+    claim: Claim,
+    paper: Paper,
+    gaps: Optional[List[ReportingGap]],
+) -> Claim:
+    """Null out structured fields that do not exist in the real data inventory."""
+    data_file = (claim.data_file or "").replace("\\", "/").strip()
+    if data_file:
+        matches: list[Path] = []
+        for path in paper.data_files:
+            try:
+                relative = path.resolve().relative_to(paper.path.resolve()).as_posix()
+            except ValueError:
+                relative = path.name
+            if data_file == relative or data_file.endswith("/" + relative) or relative.endswith(data_file):
+                matches.append(path)
+        if len(matches) != 1:
+            claim.data_file = None
+            if gaps is not None:
+                gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_DATA,
+                        description="datos no localizables: data_file no existe o es ambiguo.",
+                    )
+                )
+
+    if claim.column or claim.row:
+        resolved_path = None
+        if claim.data_file:
+            for path in paper.data_files:
+                try:
+                    relative = path.resolve().relative_to(paper.path.resolve()).as_posix()
+                except ValueError:
+                    relative = path.name
+                if relative == claim.data_file or relative.endswith(claim.data_file):
+                    resolved_path = path
+                    break
+        if resolved_path is not None:
+            try:
+                if resolved_path.suffix.lower() == ".csv":
+                    dfs = {"": pd.read_csv(resolved_path, dtype=str)}
+                else:
+                    dfs = pd.read_excel(resolved_path, sheet_name=None, dtype=str)
+            except Exception:
+                dfs = {}
+            columns: set[str] = set()
+            row_values: set[str] = set()
+            for df in dfs.values():
+                columns.update(str(col) for col in df.columns)
+                if len(df.columns):
+                    row_values.update(
+                        str(value) for value in df.iloc[:, 0].dropna().tolist()
+                    )
+            if claim.column and claim.column not in columns:
+                claim.column = None
+                if gaps is not None:
+                    gaps.append(
+                        ReportingGap(
+                            kind=GapKind.MISSING_DATA,
+                            description="datos no localizables: la columna indicada no existe.",
+                        )
+                    )
+            if claim.row is not None and str(claim.row) not in row_values:
+                claim.row = None
+                if gaps is not None:
+                    gaps.append(
+                        ReportingGap(
+                            kind=GapKind.MISSING_DATA,
+                            description="datos no localizables: la fila indicada no existe.",
+                        )
+                    )
+    return claim
+
+
 def extract_claims(
     paper: Paper,
     llm_provider: str,
@@ -117,7 +225,12 @@ def extract_claims(
             )
         )
 
-    prompt = PROMPT_EXTRACT_CLAIMS.replace("{{paper_text}}", paper_text)
+    data_context = _build_data_context(paper)
+    prompt = (
+        PROMPT_EXTRACT_CLAIMS
+        .replace("{{paper_text}}", paper_text)
+        .replace("{{data_context}}", data_context or "No data files found.")
+    )
 
     # Send to LLM: messages format expects role "system" or "user"
     messages = [
@@ -203,8 +316,8 @@ def extract_claims(
             text=text,
             page=extracted.page,
             section=extracted.section,
-            figure=extracted.figure,
-            table=extracted.table,
+            figure=normalize_table_figure_id(extracted.figure),
+            table=normalize_table_figure_id(extracted.table),
             reported_value=extracted.reported_value,
             unit=extracted.unit,
             source_location=extracted.source_location,
@@ -213,6 +326,7 @@ def extract_claims(
             column=extracted.column,
             # citation will be filled later during textual verification
         )
+        claim = _validate_structured_fields(claim, paper, gaps)
         claims.append(claim)
 
     if not claims and gaps is not None and not gaps:

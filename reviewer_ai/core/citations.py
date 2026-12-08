@@ -25,6 +25,27 @@ from ai_reviewer.contracts import CITATION_RE  # noqa: E402
 CITATION_PATTERN = CITATION_RE
 
 
+def normalize_table_figure_id(value: object) -> Optional[str]:
+    """Reduce an LLM table/figure label to the citation identifier."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"^[\[\(]+|[\]\)\.]+$", "", text).strip()
+    match = re.match(
+        r"(?i)^(?:supplementary\s+)?(?:table|tabla|figure|figura|fig)\.?\s*(.+)$",
+        text,
+    )
+    if match:
+        text = match.group(1).strip()
+    text = text.rstrip(".")
+    if not re.fullmatch(r"[A-Za-z]?[0-9]+[A-Za-z0-9]*", text):
+        return None
+    return text.upper()
+
+
 # ---------------------------------------------------------------------------
 # Citation format: [paper_id | pág. X, sección Y, Figura/Tabla Z]
 #                or  [paper_id | archivo:línea N]

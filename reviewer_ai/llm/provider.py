@@ -239,7 +239,9 @@ Para cada afirmación, indica:
 1. El texto de la afirmación.
 2. La página donde aparece.
 3. La sección (Abstract, Introducción, Resultados, Conclusión, etc.).
-4. Si corresponde, la Figura o Tabla asociada.
+4. Si corresponde, la Figura o Tabla asociada. Los campos "table" y "figure"
+   llevan SOLO el identificador: "3", "S3", "1B", nunca "Table 3",
+   "Tabla 3", "Figure 1B" ni "Fig. 1B".
 5. Si es numérica, indica "reported_value", "unit", "source_location"
    (página/sección/tabla/figura), "data_file" candidato y "row"/"column"
    cuando apliquen. Deja "data_file" vacío si no puedes resolverlo.
@@ -250,8 +252,8 @@ Formato de salida JSON por línea (JSONL), una entrada por claim:
   "text": "...",
   "page": <número entero o null>,
   "section": "..." | null,
-  "figure": "..." | null,
-  "table": "..." | null,
+  "figure": "1B" | null,
+  "table": "3" | null,
   "reported_value": 15.0 | "15" | null,
   "unit": "percent" | null,
   "source_location": "Table 2" | "Figure 1A" | null,
@@ -259,6 +261,9 @@ Formato de salida JSON por línea (JSONL), una entrada por claim:
   "row": "overall" | null,
   "column": "estimate" | null
 }
+
+Datos disponibles (copiar data_file, column y row literalmente cuando existan):
+{{data_context}}
 
 Artículo:
 {{paper_text}}
