@@ -10,6 +10,8 @@ import hashlib
 import math
 import os
 import re
+import time
+import random
 from typing import Any, Dict, List, Optional
 
 import openai
@@ -60,6 +62,73 @@ if genai is not None:
         setattr(genai, "GenerativeModel", _GenerativeModel)
 
 
+def _status_code(error: BaseException) -> int | None:
+    code = getattr(error, "status_code", None)
+    if code is None:
+        code = getattr(getattr(error, "response", None), "status_code", None)
+    try:
+        return int(code) if code is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_auth_error(error: BaseException) -> bool:
+    code = _status_code(error)
+    if code in {401, 403}:
+        return True
+    text = str(error).casefold()
+    return "api_key_invalid" in text or "invalid api key" in text or "401" in text or "403" in text
+
+
+def _is_retryable(error: BaseException) -> bool:
+    code = _status_code(error)
+    if code == 429 or (code is not None and 500 <= code <= 599):
+        return True
+    if isinstance(error, (TimeoutError, TimeoutError)):
+        return True
+    name = type(error).__name__.casefold()
+    text = str(error).casefold()
+    return "timeout" in name or "timeout" in text
+
+
+def _safe_error_summary(error: BaseException) -> str:
+    code = _status_code(error)
+    text = re.sub(r"(?i)(api[_ -]?key|bearer|authorization)[=: ]+\S+", "[redacted]", str(error))
+    text = re.sub(r"(?i)sk-[A-Za-z0-9_-]+", "[redacted]", text)
+    text = re.sub(r"(?i)AIza[A-Za-z0-9_-]+", "[redacted]", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > 180:
+        text = text[:180].rstrip() + "..."
+    status = f"HTTP {code}" if code is not None else type(error).__name__
+    return f"{status}: {text}" if text else status
+
+
+def _sleep_before_retry(attempt: int) -> None:
+    delay = min(8.0, 0.25 * (2 ** (attempt - 1)))
+    time.sleep(delay * (0.75 + random.random() * 0.5))
+
+
+def _retry_call(call, *, max_attempts: Optional[int] = None):
+    if max_attempts is None:
+        try:
+            max_attempts = int(os.getenv("LLM_MAX_ATTEMPTS", "4"))
+        except (TypeError, ValueError):
+            max_attempts = 4
+    max_attempts = max(1, max_attempts)
+    last_error: BaseException | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return call()
+        except Exception as error:
+            last_error = error
+            if _is_auth_error(error) or not _is_retryable(error) or attempt >= max_attempts:
+                raise
+            _sleep_before_retry(attempt)
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("LLM retry wrapper exhausted without an error")
+
+
 def _validate_config(provider: str) -> None:
     """Ensure the required API key is available for the chosen provider."""
     if provider == "openai":
@@ -108,11 +177,14 @@ def chat_completion(
         raise ValueError(f"LLM_MODEL must be configured for provider {provider}")
 
     if provider == "openai":
-        response = openai.OpenAI().chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature,
-            max_tokens=max_tokens,
+        client = openai.OpenAI()
+        response = _retry_call(
+            lambda: client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
         )
         return response.choices[0].message.content or ""
 
@@ -127,12 +199,14 @@ def chat_completion(
         if not conversation:
             raise ValueError("Anthropic requires at least one user or assistant message")
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
-        response = client.messages.create(
-            model=model,
-            max_tokens=max_tokens or 1000,
-            temperature=temperature,
-            system="\n".join(system_messages),
-            messages=_merge_consecutive_roles(conversation),
+        response = _retry_call(
+            lambda: client.messages.create(
+                model=model,
+                max_tokens=max_tokens or 1000,
+                temperature=temperature,
+                system="\n".join(system_messages),
+                messages=_merge_consecutive_roles(conversation),
+            )
         )
         return "".join(
             block.text for block in response.content if getattr(block, "type", None) == "text"
@@ -164,8 +238,10 @@ def chat_completion(
         generation_config: Dict[str, Any] = {"temperature": temperature}
         if max_tokens is not None:
             generation_config["max_output_tokens"] = max_tokens
-        response = generative_model.generate_content(
-            contents, generation_config=generation_config
+        response = _retry_call(
+            lambda: generative_model.generate_content(
+                contents, generation_config=generation_config
+            )
         )
         return response.text or ""
 
@@ -187,9 +263,12 @@ def get_embedding(
         _validate_config(provider)
         if not model.strip():
             raise ValueError("EMBEDDING_MODEL must be configured for provider openai")
-        response = openai.OpenAI().embeddings.create(
-            model=model,
-            input=text,
+        client = openai.OpenAI()
+        response = _retry_call(
+            lambda: client.embeddings.create(
+                model=model,
+                input=text,
+            )
         )
         return response.data[0].embedding
 
@@ -216,10 +295,14 @@ def get_embedding(
             raise ValueError("google-genai is not installed")
         if hasattr(genai, "embed_content"):
             genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-            result = genai.embed_content(model=model, content=text)
+            result = _retry_call(
+                lambda: genai.embed_content(model=model, content=text)
+            )
             return result["embedding"]
         client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
-        result = client.models.embed_content(model=model, contents=text)
+        result = _retry_call(
+            lambda: client.models.embed_content(model=model, contents=text)
+        )
         values = getattr(result, "embeddings", None)
         if values:
             first = values[0]

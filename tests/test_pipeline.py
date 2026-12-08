@@ -97,6 +97,30 @@ def test_full_pipeline_with_mocked_llm_writes_validated_outputs(
     assert json.loads(summary_json.read_text(encoding="utf-8"))["total_papers"] == 1
 
 
+def test_persistent_llm_failure_records_dossier_gap(tmp_path: Path, monkeypatch):
+    papers_dir = tmp_path / "papers"
+    _make_paper(papers_dir)
+    output_dir = tmp_path / "output"
+
+    def fail_extraction(*args, **kwargs):
+        raise RuntimeError("503 provider unavailable")
+
+    monkeypatch.setattr(
+        "reviewer_ai.core.pipeline.extract_claims", fail_extraction
+    )
+    results = run_full_review(**{
+        **_pipeline_args(papers_dir, output_dir),
+    })
+    dossier_path = output_dir / "dossiers" / "Synthetic.json"
+    dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+    descriptions = " ".join(
+        gap["description"]
+        for gap in dossier["reporting_gaps"]
+    )
+    assert "fallo del proveedor llm" in descriptions.casefold()
+    assert results["total_claims"] == 0
+
+
 def test_offline_cli_skips_llm_and_writes_dossier(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

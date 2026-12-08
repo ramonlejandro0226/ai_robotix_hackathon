@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 import os
+import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from reviewer_ai.llm.provider import chat_completion, get_embedding
+import reviewer_ai.llm.provider as provider_module
+
+
+class SDKStatusError(RuntimeError):
+    def __init__(self, status_code: int, message: str = ""):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def test_openai_uses_current_client_api() -> None:
@@ -96,6 +104,37 @@ def test_google_receives_user_and_assistant_history() -> None:
         ],
         generation_config={"temperature": 0.0, "max_output_tokens": 77},
     )
+
+
+def test_openai_429_retries_then_succeeds(monkeypatch) -> None:
+    client = MagicMock()
+    success = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="answer"))]
+    )
+    client.chat.completions.create.side_effect = [
+        SDKStatusError(429, "rate limit"),
+        success,
+    ]
+    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda attempt: None, raising=False)
+    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch(
+        "reviewer_ai.llm.provider.openai.OpenAI", return_value=client
+    ):
+        result = chat_completion("openai", "model-id", [{"role": "user", "content": "hi"}])
+    assert result == "answer"
+    assert client.chat.completions.create.call_count == 2
+
+
+def test_openai_401_does_not_retry(monkeypatch) -> None:
+    client = MagicMock()
+    auth_error = SDKStatusError(401, "API_KEY_INVALID")
+    client.chat.completions.create.side_effect = auth_error
+    monkeypatch.setattr(provider_module, "_sleep_before_retry", lambda attempt: None, raising=False)
+    with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}), patch(
+        "reviewer_ai.llm.provider.openai.OpenAI", return_value=client
+    ):
+        with pytest.raises(RuntimeError):
+            chat_completion("openai", "model-id", [{"role": "user", "content": "hi"}])
+    assert client.chat.completions.create.call_count == 1
 
 
 def test_anthropic_embedding_fallback_is_local_and_deterministic() -> None:

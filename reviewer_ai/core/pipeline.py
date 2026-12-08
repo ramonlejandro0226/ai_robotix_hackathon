@@ -21,6 +21,7 @@ from reviewer_ai.verification.code_data_verifier import verify_data_against_clai
 from reviewer_ai.output.dossier_writer import write_dossier
 from reviewer_ai.output.summary_writer import write_collection_summary
 from reviewer_ai.llm.provider import chat_completion, get_embedding
+from reviewer_ai.llm.provider import _safe_error_summary
 from ai_reviewer.contracts import GapKind, ReportingGap
 
 
@@ -177,7 +178,10 @@ def run_full_review(
                 paper.reporting_gaps.append(
                     ReportingGap(
                         kind=GapKind.MISSING_EVIDENCE,
-                        description=f"Claim extraction failed: {str(e)[:400]}",
+                        description=(
+                            "Fallo del proveedor LLM durante extracción: "
+                            + _safe_error_summary(e)
+                        ),
                     )
                 )
                 # Continue with empty claims
@@ -197,6 +201,15 @@ def run_full_review(
                 paper.verdicts = verdicts
             except Exception as e:
                 print(f"   ❌ Error en verificación textual: {e}")
+                paper.reporting_gaps.append(
+                    ReportingGap(
+                        kind=GapKind.MISSING_EVIDENCE,
+                        description=(
+                            "Fallo del proveedor LLM durante verificación textual: "
+                            + _safe_error_summary(e)
+                        ),
+                    )
+                )
         else:
             paper.verdicts = []
 
