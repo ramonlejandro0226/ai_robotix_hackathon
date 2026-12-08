@@ -66,6 +66,12 @@ class Settings:
     )
     EMBEDDING_MODEL: str = _get("EMBEDDING_MODEL", "")
 
+    # --- LLM response cache ---
+    # Off by default (tests / offline runs); the CLI turns it on unless
+    # `--no-cache` is passed.
+    LLM_CACHE: bool = _get_bool("LLM_CACHE", False)
+    LLM_CACHE_DIR: str = _get("LLM_CACHE_DIR", ".llm_cache")
+
     # --- Paths ---
     PAPERS_DIR: str = _get("PAPERS_DIR", "AI_Robotix_Hackathon_Papers")
     OUTPUT_DIR: str = _get("OUTPUT_DIR", "outputs")

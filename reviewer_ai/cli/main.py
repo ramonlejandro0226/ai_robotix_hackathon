@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -54,6 +55,14 @@ def cli() -> None:
             "(los claims quedan sin evaluar)"
         ),
     )
+    review_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help=(
+            "Desactivar la caché en disco de respuestas del LLM "
+            "(LLM_CACHE=off; por defecto la CLI activa la caché)"
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -78,8 +87,10 @@ def _cmd_review(args: argparse.Namespace) -> None:
         print("🤖 Modo offline: no se llamarán proveedores LLM")
     else:
         print(f"🤖 LLM Provider: {settings.LLM_PROVIDER} / {settings.LLM_MODEL}")
-
-    # Run the full pipeline
+    # The CLI enables the response cache by default; --no-cache turns it off.
+    # Restore the previous value afterwards so the process never leaks state.
+    previous_cache = os.environ.get("LLM_CACHE")
+    os.environ["LLM_CACHE"] = "off" if getattr(args, "no_cache", False) else "on"
     try:
         results = run_full_review(
             papers_dir=papers_dir,
@@ -96,6 +107,11 @@ def _cmd_review(args: argparse.Namespace) -> None:
         import traceback
         traceback.print_exc()
         sys.exit(1)
+    finally:
+        if previous_cache is None:
+            os.environ.pop("LLM_CACHE", None)
+        else:
+            os.environ["LLM_CACHE"] = previous_cache
 
     # Print summary
     print("\n" + "=" * 60)

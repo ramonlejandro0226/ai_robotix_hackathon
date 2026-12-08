@@ -7,12 +7,16 @@ the global ``settings`` object (``reviewer_ai.config``).
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
 import time
 import random
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+from reviewer_ai.config import settings
 
 import openai
 import anthropic
@@ -190,6 +194,91 @@ def _retry_base_delay() -> float:
     return base if base > 0 else 2.0
 
 
+# ---------------------------------------------------------------------------
+# LLM response disk cache
+# ---------------------------------------------------------------------------
+
+#: Default cache directory (project root when used from the CLI).
+DEFAULT_LLM_CACHE_DIR = ".llm_cache"
+
+
+def _cache_enabled() -> bool:
+    """Cache on/off switch; ``LLM_CACHE`` env var (default off)."""
+    return (os.getenv("LLM_CACHE") or "off").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "y",
+        "on",
+    }
+
+
+def _cache_dir() -> Path:
+    """Cache directory: ``LLM_CACHE_DIR`` env var or the settings default."""
+    configured = (os.getenv("LLM_CACHE_DIR") or "").strip()
+    directory = (
+        Path(configured)
+        if configured
+        else Path(settings.LLM_CACHE_DIR or DEFAULT_LLM_CACHE_DIR)
+    )
+    return directory
+
+
+def _cache_key(
+    provider: str,
+    model: str,
+    messages: List[Dict[str, str]],
+    temperature: float,
+    max_tokens: Optional[int],
+) -> str:
+    """Stable sha256 key over the full call parameters."""
+    payload = json.dumps(
+        {
+            "provider": provider,
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        },
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _cache_get(key: str) -> Optional[Any]:
+    """Return a cached parsed value (JSON), or ``None`` on any problem."""
+    if not _cache_enabled():
+        return None
+    try:
+        path = _cache_dir() / f"{key}.json"
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        # A corrupt / unreadable cache file is ignored (cache miss).
+        return None
+    if value is None or value == "" or (isinstance(value, str) and not value.strip()):
+        return None
+    return value
+
+
+def _cache_set(key: str, value: Optional[Any]) -> None:
+    """Atomically persist a response value; never cache errors/empty values."""
+    if not _cache_enabled() or value is None:
+        return
+    if isinstance(value, str) and not value.strip():
+        return
+    try:
+        directory = _cache_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"{key}.json"
+        temporary = directory / f"{key}.json.tmp"
+        temporary.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError:
+        # Cache failures must never break a review run.
+        return
+
+
 def _sleep_before_retry(
     attempt: int, error: Optional[BaseException] = None
 ) -> None:
@@ -316,6 +405,11 @@ def chat_completion(
     if not model.strip():
         raise ValueError(f"LLM_MODEL must be configured for provider {provider}")
 
+    cache_key = _cache_key(provider, model, messages, temperature, max_tokens)
+    cached_response = _cache_get(cache_key)
+    if cached_response is not None:
+        return cached_response
+
     if provider == "openai":
         client = openai.OpenAI()
         response = _retry_call(
@@ -326,7 +420,9 @@ def chat_completion(
                 max_tokens=max_tokens,
             )
         )
-        return response.choices[0].message.content or ""
+        response_text = response.choices[0].message.content or ""
+        _cache_set(cache_key, response_text)
+        return response_text
 
     if provider == "openai_compatible":
         # Ollama / LM Studio / Groq / OpenRouter: same OpenAI wire format.
@@ -339,7 +435,9 @@ def chat_completion(
                 max_tokens=max_tokens,
             )
         )
-        return response.choices[0].message.content or ""
+        response_text = response.choices[0].message.content or ""
+        _cache_set(cache_key, response_text)
+        return response_text
 
     if provider == "anthropic":
         system_messages = []
@@ -361,9 +459,11 @@ def chat_completion(
                 messages=_merge_consecutive_roles(conversation),
             )
         )
-        return "".join(
+        response_text = "".join(
             block.text for block in response.content if getattr(block, "type", None) == "text"
         )
+        _cache_set(cache_key, response_text)
+        return response_text
 
     if provider == "google":
         if genai is None:
@@ -396,7 +496,9 @@ def chat_completion(
                 contents, generation_config=generation_config
             )
         )
-        return response.text or ""
+        response_text = response.text or ""
+        _cache_set(cache_key, response_text)
+        return response_text
 
     raise ValueError(f"Unsupported provider: {provider}")
 
@@ -416,6 +518,12 @@ def get_embedding(
         _validate_config(provider)
         if not model.strip():
             raise ValueError("EMBEDDING_MODEL must be configured for provider openai")
+        embedding_key = _cache_key(
+            f"embedding:{provider}", model, [{"role": "user", "content": text}], 0.0, None
+        )
+        cached_embedding = _cache_get(embedding_key)
+        if cached_embedding is not None:
+            return cached_embedding
         client = openai.OpenAI()
         response = _retry_call(
             lambda: client.embeddings.create(
@@ -423,7 +531,9 @@ def get_embedding(
                 input=text,
             )
         )
-        return response.data[0].embedding
+        vector = response.data[0].embedding
+        _cache_set(embedding_key, vector)
+        return vector
 
     if provider == "anthropic":
         # Anthropic has no embeddings API. Use a deterministic local hashed
@@ -436,6 +546,12 @@ def get_embedding(
         # that only host a chat model, such as a plain Ollama install).
         if not model.strip():
             return _hashed_embedding(text)
+        embedding_key = _cache_key(
+            f"embedding:{provider}", model, [{"role": "user", "content": text}], 0.0, None
+        )
+        cached_embedding = _cache_get(embedding_key)
+        if cached_embedding is not None:
+            return cached_embedding
         client = _local_client("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY")
         response = _retry_call(
             lambda: client.embeddings.create(
@@ -443,7 +559,9 @@ def get_embedding(
                 input=text,
             )
         )
-        return response.data[0].embedding
+        vector = response.data[0].embedding
+        _cache_set(embedding_key, vector)
+        return vector
 
     if provider == "google":
         _validate_config(provider)
@@ -453,10 +571,18 @@ def get_embedding(
             raise ValueError("google-genai is not installed")
         if hasattr(genai, "embed_content"):
             genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+            embedding_key = _cache_key(
+                f"embedding:{provider}", model, [{"role": "user", "content": text}], 0.0, None
+            )
+            cached_embedding = _cache_get(embedding_key)
+            if cached_embedding is not None:
+                return cached_embedding
             result = _retry_call(
                 lambda: genai.embed_content(model=model, content=text)
             )
-            return result["embedding"]
+            vector = result["embedding"]
+            _cache_set(embedding_key, vector)
+            return vector
         client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
         result = _retry_call(
             lambda: client.models.embed_content(model=model, contents=text)
