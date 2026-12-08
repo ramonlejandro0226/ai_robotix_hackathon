@@ -158,6 +158,25 @@ class DataCodeStatus(str, Enum):
     CANNOT_BE_ASSESSED = "cannot_be_assessed"
 
 
+class ExtractedClaim(BaseModel):
+    """Structured, optional numeric provenance for an extracted claim."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    claim_id: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=2_000)
+    page: int | None = Field(default=None, ge=1)
+    section: str | None = None
+    figure: str | None = None
+    table: str | None = None
+    reported_value: float | int | str | None = None
+    unit: str | None = None
+    source_location: str | None = None
+    data_file: str | None = None
+    row: str | int | None = None
+    column: str | None = None
+
+
 class ExecutionStatus(str, Enum):
     OK = "ok"
     ERROR = "error"

@@ -81,7 +81,7 @@ reviewer_ai/              # Main package (21 modules)
 | 2 | Extracción de claims (LLM) | ✅ Module ready (needs API key) |
 | 3 | Verificación textual | ✅ Module ready |
 | 4 | Sandbox código y datos | ✅ executor.py with 30s timeout |
-| 5 | Dossier por paper | ✅ 5 dossiers generated (MD + JSON) |
+| 5 | Dossier por paper | ✅ 5 dossiers por ejecución offline (MD + JSON) |
 | 6 | Resumen colección | ✅ collection_summary.md + .json generated |
 | 7 | CLI y orquestación | ✅ main.py + pipeline.py |
 | 8 | Tests y documentación | ✅ Structure in place |
@@ -155,9 +155,9 @@ python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outp
 
 ### 🛠️ Technical Notes
 
-- Python 3.12+ recommended (tested on 3.15.2)
+- Python actual del entorno: 3.15.2 (no es requisito del proyecto)
 - Key dependencies: pymupdf, pdfplumber, pandas, openpyxl, nbformat, pydantic, python-dotenv
-- OpenAI SDK version: 0.28.1 (compatible with Python 3.15)
+- OpenAI usa el cliente v1+ actual
 - Sandbox uses subprocess isolation, no Docker required
 - All citation formats validated against `[paper_id | ...]` pattern
 - Non-executable files (.rda, .Rd) automatically classified as `not_runnable`
@@ -228,7 +228,27 @@ Implementadas las 8 funciones de `src/ai_reviewer/validation.py` en el orden del
 - La CLI documentada como `python3 reviewer_ai/cli/main.py` ahora funciona directamente desde la raíz del repo. Los errores al escribir dossiers/resumen validados ya no se ocultan como éxito.
 - Ejecución offline sobre los 5 papers de práctica: produjo 5 dossiers y el resumen; 0 claims, 0 veredictos positivos. Todas las limitaciones quedaron documentadas y el resumen incluye citas de fuentes existentes para sus brechas.
 - Se intentó la ejecución live sobre los mismos 5 papers: Google rechazó la clave configurada (`API_KEY_INVALID`). Se generaron 5 dossiers con 0 claims y 0 `Verified`; no fue posible revisar claims reales hasta configurar una clave válida.
-- Verificación final: `python3 -m pytest -m "not tdd_red" -q` → **193 passed**; `python3 -m pytest -m adversarial -q` → **11 passed**; `git diff --check` limpio; `python3 -m pip check` sin dependencias rotas.
-- Python 3.10 no está instalado en el entorno (solo Python 3.15.2). El parser confirmó la gramática Python 3.10 para los **38** archivos `.py`; no se pudo ejecutar el runtime bajo 3.10. Tampoco se realizó instalación limpia de dependencias, porque no se modificó el manifiesto.
+- Verificación final: `python3 -m pytest -q` → **196 passed**; `git diff --check` limpio; instalación limpia completada en `.venv`; `nbformat>=5.11.1` y `google-genai>=1.0.0` se instalan.
+- Python 3.10 no está instalado en el entorno (solo Python 3.15.2). Se realizó una instalación limpia en `.venv` y `pip check` quedó verde.
 
-**Pendiente bloqueado:** el loop agentic configurable de datos/código sigue sin implementarse: los claims no expresan una relación confiable con scripts, columnas, unidades y transformaciones. No se inventan asociaciones ni resultados; el verificador conservador solo verifica valores reportados concretos comparables.
+### Fase 6 — revisión numérica determinista y paquete ✅
+
+- `Claim` y `ExtractedClaim` ahora incluyen provenance numérica opcional: valor,
+  unidad, ubicación de origen, archivo candidato y fila/columna.
+- El canal de datos resuelve candidatos por nombre/ruta/contenido; ambigüedad
+  permanece como `Cannot be assessed` con `datos no localizables`.
+- Se eliminaron las recalculaciones por medias arbitrarias. Solo se permiten
+  coincidencias explícitas de celda o métricas nombradas de forma inequívoca.
+- Se añadieron comprobaciones internas de sumas de conteos, confianza y
+  consistencia de estimaciones.
+- Los dossiers usan resumen extractivo del abstract y preguntas específicas
+  derivadas de contradicciones/faltantes. La recomendación baja la confianza
+  cuando no existe evidencia evaluada.
+- Google migra a `google-genai`; `nbformat` acepta 5.11.1 y `rpy2` se movió a
+  `requirements-r.txt` como dependencia separada.
+
+**Pendiente:** ejecutar una revisión live real requiere una clave y model IDs
+válidos. Sin ella, el CLI offline y los mocks son la única verificación activa.
+El intento limitado al paper 01 fue realizado con el venv limpio y el adaptador
+corregido; Google respondió `API_KEY_INVALID`, por lo que no se generaron claims
+reales ni se presentó ningún veredicto como Verified.

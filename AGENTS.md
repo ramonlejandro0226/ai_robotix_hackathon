@@ -5,7 +5,7 @@
 | Command | Description |
 |---------|-------------|
 | `python3 -m pip install -r requirements.txt` | Install dependencies, including `pytest` |
-| `python3 -m pytest -m "not tdd_red" -q` | Green gate: 193 tests must pass |
+| `python3 -m pytest -q` | Green gate: suite actual debe quedar verde |
 | `python3 -m pytest -m adversarial -q` | Hostile suite: 11 tests, all green since `validation.py` landed |
 | `python3 reviewer_ai/cli/main.py review AI_Robotix_Hackathon_Papers --output outputs [--offline]` | Review the 5 practice papers; live mode needs a valid API key and model IDs |
 | `copy .env.example .env` then fill keys and model IDs | Setup environment (required for live LLM calls) |
@@ -21,7 +21,7 @@
 | `outputs/` | Generated outputs: `dossiers/`, `summary/`, `logs/` |
 | `opencode.json` | Defines the `test-builder` and `red-team-breaker` subagents and their permissions |
 | `pytest.ini` | `testpaths = tests`, `pythonpath = src .`, custom markers |
-| `requirements.txt` | 20+ deps incl. pymupdf, pandas, openai, anthropic, google-generativeai, pydantic, pytest |
+| `requirements.txt` | 20+ deps incl. pymupdf, pandas, openai, anthropic, google-genai, pydantic, pytest |
 | `.env.example` | Template: `LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `SANDBOX_TIMEOUT`, paths |
 
 ## Current Build Status
@@ -32,7 +32,10 @@
 - Phase 4 is implemented: Pydantic dossiers and collection summaries are validated before writing; claims are numbered and cited when an extracted source location is known; reporting problems and missing information are separate; recommendations are deterministic; collection summaries cite conflicts, shared sources, gaps, and evidence needed.
 - Phase 5 is implemented: `--offline` completes ingestion and validated output without LLM calls or executing code files; it records that claims and code were not assessed. `tests/test_pipeline.py` covers mocked-LLM and offline CLI runs.
 - The live five-paper run was attempted, but the configured Google key was rejected. It wrote five honest 0-claim dossiers with no `Verified` findings. A usable key is still needed for a real manual review of those papers.
-- The environment only has Python 3.15.2; the Python 3.10 grammar check passes for all 38 Python files, but runtime testing on Python 3.10 was unavailable. `python3 -m pip check` reports no broken requirements; a clean dependency installation was not performed.
+- Numeric claims now carry optional structured provenance (`reported_value`, `unit`, `source_location`, `data_file`, `row`, `column`) and are Pydantic-validated. Ambiguous or missing data files degrade to `Cannot be assessed`.
+- Data verification resolves named tables/figures or exact candidate cells; arbitrary column means do not create `Verified` verdicts.
+- Offline dossiers use an extractive abstract summary and explicit insufficient-evidence recommendation confidence.
+- The environment only has Python 3.15.2; `python3 -m pip check` reports no broken requirements, and a clean `.venv` installation from `requirements.txt` succeeded.
 - The bounded, configurable agentic data/code loop remains pending: generic column means cannot be safely associated with claims or scripts without explicit metric semantics.
 - OpenAI uses the v1+ client API. Model IDs must be configured explicitly with `LLM_MODEL` and `EMBEDDING_MODEL`; Anthropic embeddings use a documented local hashed bag-of-words fallback.
 - `.env` is ignored by Git. Never put API keys in tracked files.

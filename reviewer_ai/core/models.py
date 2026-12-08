@@ -31,6 +31,15 @@ class Claim:
     section: Optional[str] = None  # e.g. "Abstract", "Introduction", "Results", "Conclusion"
     figure: Optional[str] = None  # e.g. "Figure 3"
     table: Optional[str] = None   # e.g. "Table 2"
+    # Optional structured numeric provenance.  These fields must come from
+    # the extracted claim or a named source table/figure; they are never
+    # inferred by averaging arbitrary data-frame columns.
+    reported_value: Optional[Any] = None
+    unit: Optional[str] = None
+    source_location: Optional[str] = None
+    data_file: Optional[str] = None
+    row: Optional[Any] = None
+    column: Optional[str] = None
     # Normalised citation string for tracing
     citation: str = ""  # filled later: "[paper_id | pág. X, sección Y, Figura/Tabla Z]"
 

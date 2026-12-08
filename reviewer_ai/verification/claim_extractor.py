@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import re
 from typing import List, Optional, Tuple
+from pydantic import ValidationError
 
 # ``reviewer_ai.core.citations`` (imported via ``reviewer_ai.core.models``)
 # puts ``src/`` on ``sys.path`` before ``ai_reviewer.contracts`` resolves.
 from reviewer_ai.core.models import Claim, Paper
-from ai_reviewer.contracts import GapKind, ReportingGap
+from ai_reviewer.contracts import ExtractedClaim, GapKind, ReportingGap
 from reviewer_ai.llm.provider import chat_completion, PROMPT_EXTRACT_CLAIMS
 
 
@@ -153,9 +154,28 @@ def extract_claims(
         if not isinstance(data, dict):
             continue
 
-        text = data.get("text", "")
-        if not isinstance(text, str):
-            text = str(text)
+        try:
+                extracted = ExtractedClaim.model_validate(data)
+        except ValidationError:
+                text = data.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    continue
+                if gaps is not None:
+                    gaps.append(
+                        ReportingGap(
+                            kind=GapKind.MISSING_EVIDENCE,
+                            description=(
+                                "An LLM claim contained invalid structured fields "
+                                "and was degraded to an unstructured claim."
+                            ),
+                        )
+                    )
+                extracted = ExtractedClaim(
+                    claim_id=str(data.get("claim_id") or f"C-{len(claims)+1}"),
+                    text=text,
+                )
+
+        text = extracted.text
         if not text.strip():
             if gaps is not None:
                 gaps.append(
@@ -176,19 +196,21 @@ def extract_claims(
             continue
         seen_texts.add(normalized)
 
-        claim_id = data.get("claim_id") or f"C-{len(claims) + 1}"
-        page = data.get("page")
-        section = data.get("section")
-        figure = data.get("figure")
-        table = data.get("table")
+        claim_id = extracted.claim_id or f"C-{len(claims)+1}"
 
         claim = Claim(
             claim_id=claim_id,
             text=text,
-            page=page,
-            section=section,
-            figure=figure,
-            table=table,
+            page=extracted.page,
+            section=extracted.section,
+            figure=extracted.figure,
+            table=extracted.table,
+            reported_value=extracted.reported_value,
+            unit=extracted.unit,
+            source_location=extracted.source_location,
+            data_file=extracted.data_file,
+            row=extracted.row,
+            column=extracted.column,
             # citation will be filled later during textual verification
         )
         claims.append(claim)

@@ -113,26 +113,24 @@ def parse_data_table(path: Path) -> TableParseResult:
     ext = path.suffix.lower()
     if ext == ".csv":
         try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                lines = [line.strip() for line in f if line.strip()]
-            if not lines:
+            import csv
+            with open(path, "r", encoding="utf-8", errors="replace", newline="") as f:
+                parsed_rows = list(csv.reader(f))
+            parsed_rows = [row for row in parsed_rows if any(cell.strip() for cell in row)]
+            if not parsed_rows:
                 raise ValueError("Empty CSV file")
-            
-            header = [c.strip() for c in lines[0].split(",")]
+            header = [cell.strip() for cell in parsed_rows[0]]
             expected_cols = len(header)
-            if expected_cols == 0:
+            if expected_cols == 0 or not any(header):
                 raise ValueError("Empty header in CSV")
-
             rows: list[dict[str, str]] = []
-            for line_no, line in enumerate(lines[1:], start=2):
-                parts = [p.strip() for p in line.split(",")]
+            for line_no, parts in enumerate(parsed_rows[1:], start=2):
                 if len(parts) != expected_cols:
-                    raise ValueError(
-                        f"Line {line_no} has {len(parts)} columns, expected {expected_cols}"
-                    )
-                row_dict = dict(zip(header, parts))
-                rows.append(row_dict)
-
+                    raise ValueError(f"Line {line_no} has {len(parts)} columns, expected {expected_cols}")
+                rows.append({
+                    column: value.strip()
+                    for column, value in zip(header, parts)
+                })
             if not rows:
                 raise ValueError("CSV contains no data rows")
 

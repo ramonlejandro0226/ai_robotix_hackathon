@@ -13,6 +13,7 @@ from reviewer_ai.output.dossier_writer import _build_dossier
 from ai_reviewer.contracts import (
     ClaimVerdict,
     CollectionSummary,
+    GapKind,
     ReportingGap,
     VerdictStatus,
 )
@@ -124,6 +125,33 @@ def _shared_data(papers: List[Paper]) -> List[str]:
             + ": "
             + " ".join(dict.fromkeys(citations))
         )
+    content_groups: Dict[str, List[Tuple[Paper, Path]]] = {}
+    for paper in papers:
+        for data_path in paper.data_files:
+            if not data_path.is_file():
+                continue
+            digest = __import__("hashlib").sha256(
+                data_path.read_bytes()
+            ).hexdigest()
+            content_groups.setdefault(digest, []).append((paper, data_path))
+    for digest, entries in content_groups.items():
+        paper_ids = {paper.paper_id for paper, _path in entries}
+        if len(paper_ids) < 2:
+            continue
+        citations = [
+            _citation_for_paper(paper)
+            for paper, _path in entries
+            if _citation_for_paper(paper)
+        ]
+        if citations:
+            names = sorted({path.name for _paper, path in entries})
+            findings.append(
+                "Studies share identical table content "
+                + ", ".join(names)
+                + f" (sha256:{digest}) across "
+                + ", ".join(sorted(paper_ids))
+                + ": " + " ".join(dict.fromkeys(citations))
+            )
     return findings
 
 
@@ -131,9 +159,11 @@ def _additional_evidence_needed(papers: List[Paper], dossiers) -> List[str]:
     statements = []
     for paper, dossier in zip(papers, dossiers):
         citation = _citation_for_paper(paper, dossier.verdicts)
-        if not citation:
-            continue
         for gap in dossier.missing_information:
+            if gap.kind is GapKind.MISSING_EVIDENCE:
+                continue
+            if not citation:
+                continue
             statements.append(f"{paper.paper_id}: {gap.description} {citation}")
     return list(dict.fromkeys(statements))
 
@@ -147,6 +177,9 @@ def _cited_gaps(
         gaps = dossier.documented_problems if documented else dossier.missing_information
         for gap in gaps:
             if gap.citation or not citation:
+                cited.append(gap)
+                continue
+            if gap.kind is GapKind.MISSING_EVIDENCE:
                 cited.append(gap)
                 continue
             cited.append(

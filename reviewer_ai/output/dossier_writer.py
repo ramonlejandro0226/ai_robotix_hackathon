@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Dict, List
 
@@ -13,6 +14,7 @@ from reviewer_ai.core.citations import (
 )
 from reviewer_ai.core.models import Paper, Verdict
 from ai_reviewer.contracts import (
+    CITATION_RE,
     ClaimVerdict,
     DataCodeStatus,
     Evidence,
@@ -25,8 +27,8 @@ from ai_reviewer.contracts import (
 from ai_reviewer.validation import (
     audit_paper_sources,
     derive_recommendation,
-    summarize_verdicts,
 )
+from ai_reviewer.contracts import count_words
 
 
 def _source_evidence(paper: Paper, verdict: Verdict) -> Evidence | None:
@@ -124,6 +126,28 @@ def _to_contract_verdict(
             )
         else:
             evidence.append(validated_evidence)
+            if verdict.channel == "data":
+                for match in CITATION_RE.finditer(verdict.notes):
+                    data_citation = match.group(0)
+                    parsed_citation = parse_citation(data_citation)
+                    if not parsed_citation.get("file"):
+                        continue
+                    source_text = known_sources.get(data_citation)
+                    if not source_text:
+                        continue
+                    quote = next(
+                        (line.strip() for line in source_text.splitlines() if line.strip()),
+                        "",
+                    )
+                    if not quote:
+                        continue
+                    evidence.append(
+                        Evidence(
+                            kind=EvidenceKind.DATA,
+                            quote=quote[:5000],
+                            citation=data_citation,
+                        )
+                    )
 
     if status in {
         VerdictStatus.CANNOT_BE_ASSESSED,
@@ -148,6 +172,77 @@ def _to_contract_verdict(
         confidence=verdict.confidence,
         notes=verdict.notes,
     )
+
+
+def _extract_paper_summary(paper: Paper) -> str:
+    """Extract a traceable abstract summary; claims are only a fallback."""
+    text = paper.raw_text or ""
+    abstract_match = re.search(
+        r"(?is)\bAbstract\b\s*[:.\n-]*(.{40,5000}?)(?=\n\s*(?:[1-9][0-9]*(?:\.[0-9]+)*\s+)?"
+        r"(?:Introduction|Background|Methods|Materials and Methods|Results)\b|$)",
+        text,
+    )
+    if abstract_match:
+        abstract = re.sub(r"\s+", " ", abstract_match.group(1)).strip()
+        abstract = re.sub(r"^[-—:\s]+", "", abstract)
+        words = re.findall(r"[^\W_]+", abstract, re.UNICODE)
+        if len(words) > 150:
+            abstract = " ".join(abstract.split()[:150]).rstrip(".,;:") + "..."
+        page = 1
+        marker = re.search(r"--- PAGE (\d+) ---", text)
+        if marker:
+            try:
+                page = int(marker.group(1))
+            except ValueError:
+                page = 1
+        citation = make_paper_citation(paper.paper_id, page=page, section="Abstract")
+        summary = f"{abstract} {citation}"
+        while count_words(summary) > 150:
+            abstract_words = abstract.split()
+            if len(abstract_words) <= 1:
+                break
+            abstract = " ".join(abstract_words[:-1]).rstrip(".,;:")
+            summary = f"{abstract} {citation}"
+        return summary
+
+    claim_texts = [
+        claim.text.strip()
+        for claim in paper.claims
+        if claim.text and claim.text.strip()
+    ]
+    if claim_texts:
+        summary = re.sub(r"\s+", " ", " ".join(claim_texts[:5])).strip()
+        citations = [
+            claim.trace_citation(paper.paper_id)
+            for claim in paper.claims[:5]
+            if claim.trace_citation(paper.paper_id)
+        ]
+        if citations:
+            summary += " " + " ".join(dict.fromkeys(citations))
+        while count_words(summary) > 150:
+            summary_words = summary.split()
+            if len(summary_words) <= 1:
+                break
+            # Remove prose words only, preserving the final citation.
+            citation_count = len(re.findall(r"[^\W_]+", citations[-1], re.UNICODE))
+            if len(summary_words) <= citation_count:
+                break
+            summary = " ".join(summary_words[:-citation_count-1] + summary_words[-citation_count:])
+        return summary
+
+    first_text = re.sub(r"\s+", " ", text).strip()
+    if first_text:
+        page = min(paper.pdf_page_numbers) if paper.pdf_page_numbers else 1
+        citation = make_paper_citation(paper.paper_id, page=page)
+        summary = f"{first_text} {citation}"
+        while count_words(summary) > 150:
+            summary_words = summary.split()
+            citation_words = len(re.findall(r"[^\W_]+", citation, re.UNICODE))
+            if len(summary_words) <= citation_words:
+                break
+            summary = " ".join(summary_words[:-citation_words-1] + summary_words[-citation_words:])
+        return summary
+    return "Summary unavailable because no extracted paper text or claims are present."
 
 
 def _unique_gaps(gaps: List[ReportingGap]) -> List[ReportingGap]:
@@ -182,6 +277,12 @@ def _build_dossier(paper: Paper) -> PaperDossier:
     recommendation, confidence = derive_recommendation(
         verdicts, has_reporting_gaps=bool(gaps)
     )
+    evaluated = sum(
+        verdict.status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}
+        for verdict in verdicts
+    )
+    if evaluated == 0:
+        confidence = min(confidence, 0.25)
 
     data_code_verdicts = [
         verdict
@@ -197,14 +298,23 @@ def _build_dossier(paper: Paper) -> PaperDossier:
     else:
         data_code_check = DataCodeStatus.CANNOT_BE_ASSESSED
 
-    questions = list(
-        dict.fromkeys(
-            f"Please provide or clarify: {gap.description}" for gap in missing
-        )
-    )
+    questions: list[str] = []
+    for verdict in verdicts:
+        if verdict.status is VerdictStatus.FAILED:
+            questions.append(
+                f"¿Puede aclarar el valor reportado para {verdict.claim_id} "
+                "y proporcionar la tabla, cifra o denominador de origen?"
+            )
+        elif verdict.status is VerdictStatus.CANNOT_BE_ASSESSED:
+            questions.append(
+                f"¿Qué dato, archivo, página o denominador permite evaluar "
+                f"{verdict.claim_id}?"
+            )
+    questions = list(dict.fromkeys(questions))
+    summary = _extract_paper_summary(paper)
     return PaperDossier(
         paper_id=paper.paper_id,
-        summary=summarize_verdicts(verdicts),
+        summary=summary,
         verdicts=verdicts,
         reporting_gaps=gaps,
         documented_problems=documented,
@@ -310,6 +420,11 @@ def _render_dossier(paper: Paper, dossier: PaperDossier) -> str:
             "",
         ]
     )
+    if dossier.recommendation_confidence < 0.5:
+        lines.append(
+            "Nota: evidencia insuficiente; esta recomendación no debe interpretarse "
+            "como una determinación editorial definitiva."
+        )
     return "\n".join(lines)
 
 

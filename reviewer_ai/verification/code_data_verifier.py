@@ -87,13 +87,7 @@ def _extract_reported_values(claim_text: str) -> Dict[str, float]:
 def _recompute_values(
     wanted: Any, data_files: Dict[str, Any]
 ) -> Dict[str, Tuple[float, str]]:
-    """Recompute the requested metric keys from the parsed data files.
-
-    Deterministic: data files are visited in sorted-name order, columns in
-    dataframe order.  Returns ``{key: (value, source_filename)}`` for the keys
-    that could actually be recomputed; keys that cannot be recomputed from the
-    available files are simply absent (the caller records a reporting gap).
-    """
+    """Locate explicitly named metric values; never average an arbitrary column."""
     recomputed: Dict[str, Tuple[float, str]] = {}
     parsed = [
         (name, data_files[name])
@@ -102,13 +96,18 @@ def _recompute_values(
     ]
     if not parsed:
         return recomputed
-
     wanted = set(wanted)
 
     if "n" in wanted:
-        # Sample size: number of rows of the largest available table.
-        name, res = max(parsed, key=lambda item: len(item[1].df))
-        recomputed["n"] = (float(len(res.df)), name)
+        for name, res in parsed:
+            for col in res.df.columns:
+                if str(col).lower() in {"n", "count", "total", "sample_size", "participants"}:
+                    series = pd.to_numeric(res.df[col], errors="coerce").dropna()
+                    if len(series) > 0:
+                        recomputed["n"] = (float(series.max()), name)
+                        break
+            if "n" in recomputed:
+                break
 
     for key, hints in _COLUMN_HINTS.items():
         if key not in wanted:
@@ -118,23 +117,147 @@ def _recompute_values(
                 col_lower = str(col).lower()
                 if any(hint in col_lower for hint in hints):
                     series = pd.to_numeric(res.df[col], errors="coerce").dropna()
-                    if len(series) > 0:
+                    if len(series) > 0 and (len(series) == 1 or series.nunique() == 1):
                         recomputed[key] = (float(series.mean()), name)
                         break
             if key in recomputed:
                 break
 
-    if "mean" in wanted and "mean" not in recomputed:
-        for name, res in parsed:
-            for col in res.df.columns:
-                series = pd.to_numeric(res.df[col], errors="coerce").dropna()
-                if len(series) > 0:
-                    recomputed["mean"] = (float(series.mean()), name)
-                    break
-            if "mean" in recomputed:
-                break
-
     return recomputed
+
+
+def _resolve_claim_data_file(
+    claim: Claim,
+    data_files: Dict[str, Any],
+) -> List[Tuple[str, Any]]:
+    """Resolve a candidate file by explicit path/name or unambiguous content."""
+    candidates: List[Tuple[str, Any]] = []
+    explicit = (claim.data_file or "").replace("\\", "/").lower().strip()
+    if explicit:
+        for name, result in sorted(data_files.items()):
+            if explicit == name.lower() or explicit.endswith("/" + name.lower()) or name.lower().endswith(explicit):
+                candidates.append((name, result))
+        if len(candidates) == 1:
+            return candidates
+        if len(candidates) > 1:
+            return []
+
+    hints = " ".join(
+        str(value).lower()
+        for value in (
+            claim.source_location,
+            claim.table,
+            claim.figure,
+            claim.data_file,
+        )
+        if value
+    )
+    hint_matches: Dict[str, Any] = {}
+    for name, result in sorted(data_files.items()):
+        basename = name.lower()
+        if hints and any(
+            token in basename
+            for token in re.findall(r"(?:table|figure)\s*[0-9a-z]+", hints)
+        ):
+            hint_matches[name] = result
+    if len(hint_matches) == 1:
+        return list(hint_matches.items())
+    if len(hint_matches) > 1:
+        return []
+
+    target = claim.reported_value
+    if target is None:
+        extracted = _extract_reported_values(claim.text)
+        target = next(iter(extracted.values()), None)
+    content_matches: Dict[str, Any] = {}
+    if target is not None:
+        target_text = str(target).lower()
+        for name, result in sorted(data_files.items()):
+            df = result.df
+            if df is None:
+                continue
+            text = df.astype(str).to_csv(index=False).lower()
+            if target_text in text:
+                content_matches[name] = result
+    if len(content_matches) == 1:
+        return list(content_matches.items())
+    if len(data_files) == 1:
+        return list(sorted(data_files.items()))
+    return []
+
+
+def _locate_reported_value(
+    claim: Claim,
+    df: pd.DataFrame,
+    target: float,
+) -> List[Tuple[float, int, str]]:
+    """Find an exact target in an explicitly requested row/column or named table."""
+    columns = list(df.columns)
+    if claim.column:
+        matching_cols = [
+            col for col in columns
+            if str(col).strip().casefold() == str(claim.column).strip().casefold()
+            or str(claim.column).strip().casefold() in str(col).strip().casefold()
+        ]
+    else:
+        matching_cols = columns
+
+    matches: List[Tuple[float, int, str]] = []
+    for row_index, row in df.iterrows():
+        row_text = ",".join(str(value) for value in row.tolist())
+        if claim.row is not None:
+            row_label = str(claim.row).strip().casefold()
+            labels = [str(value).strip().casefold() for value in row.tolist()]
+            if row_label not in labels:
+                continue
+        for col in matching_cols:
+            value = pd.to_numeric(pd.Series([row[col]]), errors="coerce").iloc[0]
+            if pd.isna(value):
+                continue
+            if abs(float(value) - float(target)) <= 1e-6:
+                matches.append((float(value), int(row_index) + 2, row_text))
+                break
+    return matches
+
+
+def _check_internal_consistency(df: pd.DataFrame) -> List[str]:
+    """Cheap deterministic consistency checks over named count/frequency columns."""
+    problems: List[str] = []
+    lower_columns = {str(col).strip().lower(): col for col in df.columns}
+
+    count_columns = [
+        col for name, col in lower_columns.items()
+        if name in {"count", "counts", "n", "total", "participants"}
+    ]
+    if count_columns:
+        counts = pd.to_numeric(df[count_columns[0]], errors="coerce").dropna()
+        if len(counts) > 1:
+            total_names = {"n", "total", "n_total", "sample_size", "participants"}
+            reported_total = None
+            for name, col in lower_columns.items():
+                if name in total_names:
+                    vals = pd.to_numeric(df[col], errors="coerce").dropna()
+                    if len(vals) == 1:
+                        reported_total = float(vals.iloc[0])
+            summed = float(counts.sum())
+            if reported_total is not None and abs(summed - reported_total) > 1e-6:
+                problems.append(f"count sum {summed:g} differs from N {reported_total:g}")
+
+    estimate_col = next(
+        (col for name, col in lower_columns.items() if name in {"estimate", "effect", "mean"}),
+        None,
+    )
+    lower_ci = [name for name in lower_columns if "ci" in name or "confidence" in name]
+    if estimate_col is not None and len(lower_ci) >= 2:
+        estimate = pd.to_numeric(df[estimate_col], errors="coerce").dropna()
+        ci_cols = [lower_columns[name] for name in lower_ci[:2]]
+        ci_low = pd.to_numeric(df[ci_cols[0]], errors="coerce").dropna()
+        ci_high = pd.to_numeric(df[ci_cols[1]], errors="coerce").dropna()
+        if len(estimate) and len(ci_low) and len(ci_high):
+            if float(estimate.iloc[0]) < float(ci_low.iloc[0]) or float(estimate.iloc[0]) > float(ci_high.iloc[0]):
+                problems.append("the reported estimate lies outside its confidence interval")
+
+    return problems
 
 
 # ---------------------------------------------------------------------------
@@ -161,12 +284,40 @@ def verify_data_against_claims(
         try:
             result = parse_data_file(df_path)
             if result.df is not None:
-                data_files[df_path.name.lower()] = result
+                try:
+                    rel = df_path.resolve().relative_to(paper.path.resolve()).as_posix()
+                except ValueError:
+                    rel = df_path.name
+                data_files[rel.lower()] = result
         except Exception:
             pass  # skip files that cannot be parsed
 
     for claim in claims:
-        verdicts.append(_assess_claim_against_data(claim, data_files, paper.paper_id))
+        resolved_claim = claim
+        if paper.supplementary_text:
+            correction = re.search(
+                r"(?i)correction|corrigendum|author correction",
+                paper.supplementary_text,
+            )
+            if correction:
+                source_hint = " ".join(
+                    str(value) for value in (
+                        claim.table, claim.figure, claim.source_location
+                    ) if value
+                )
+                if not source_hint or re.search(re.escape(source_hint), paper.supplementary_text, re.I):
+                    # A correction may replace the reported value; only apply
+                    # a same-unit numeric match from the correction text.
+                    unit_pattern = re.escape(claim.unit) if claim.unit else r"[A-Za-z%]+"
+                    corrected = re.search(
+                        r"(?i)(?:correct(?:ed)?|replacement|should be)\D*"
+                        r"(-?\d+(?:\.\d+)?)\s*" + unit_pattern,
+                        paper.supplementary_text,
+                    )
+                    if corrected:
+                        from dataclasses import replace
+                        resolved_claim = replace(claim, reported_value=float(corrected.group(1)))
+        verdicts.append(_assess_claim_against_data(resolved_claim, data_files, paper.paper_id))
 
     return verdicts
 
@@ -191,14 +342,19 @@ def _assess_claim_against_data(
             )
         )
 
-    reported = _extract_reported_values(claim.text)
+    reported: Dict[str, float] = {}
+    if claim.reported_value is not None:
+        try:
+            reported["reported_value"] = float(claim.reported_value)
+        except (TypeError, ValueError):
+            pass
+    if not reported:
+        reported = _extract_reported_values(claim.text)
 
-    if not reported or not citation:
+    if not reported:
         reason = (
             "No concrete reported value found in the claim text; there is "
             "nothing to compare against the recomputed data."
-            if not reported
-            else "Claim has no citable location; numeric comparison was skipped."
         )
         gaps.append(ReportingGap(kind=GapKind.MISSING_EVIDENCE, description=reason))
         return Verdict(
@@ -216,16 +372,30 @@ def _assess_claim_against_data(
             reporting_gaps=gaps,
         )
 
-    recomputed_all = _recompute_values(set(reported), data_files)
-    overlap_keys = sorted(k for k in reported if k in recomputed_all)
-    if not overlap_keys:
+    if not citation:
+        gaps.append(
+            ReportingGap(
+                kind=GapKind.MISSING_EVIDENCE,
+                description="Claim has no citable location; numeric comparison was skipped.",
+            )
+        )
+        return Verdict(
+            status="inconclusive",
+            confidence=0.5,
+            evidence=Evidence(source="", text="Data check cannot be assessed: claim location unavailable.", location=""),
+            citation="",
+            notes="Data check cannot be assessed: claim location unavailable.",
+            claim_id=claim.claim_id,
+            channel="data",
+            reporting_gaps=gaps,
+        )
+
+    resolved_files = _resolve_claim_data_file(claim, data_files)
+    if not resolved_files:
         gaps.append(
             ReportingGap(
                 kind=GapKind.MISSING_DATA,
-                description=(
-                    "No data file could recompute the reported value(s): "
-                    + ", ".join(sorted(reported))
-                ),
+                description="datos no localizables: no se pudo resolver una tabla o archivo inequívocamente.",
             )
         )
         return Verdict(
@@ -245,33 +415,90 @@ def _assess_claim_against_data(
             reporting_gaps=gaps,
         )
 
-    reported_used = {k: reported[k] for k in overlap_keys}
-    recomputed_used = {k: recomputed_all[k][0] for k in overlap_keys}
-    sources = sorted({recomputed_all[k][1] for k in overlap_keys})
+    matches: List[Tuple[str, float, int, str]] = []
+    for name, result in resolved_files:
+        df = result.df
+        if df is None:
+            continue
+        for key, target in reported.items():
+            found = _locate_reported_value(claim, df, target)
+            for value, line_number, row_text in found:
+                matches.append((name, value, line_number, row_text))
 
-    code_citation = _file_citation(paper_id, sources[0])
+    if not matches:
+        fallback_wanted: set[str] = set(reported)
+        extracted_keys = set(_extract_reported_values(claim.text))
+        fallback_wanted.update(extracted_keys)
+        recomputed_all = _recompute_values(fallback_wanted, data_files)
+        for key, (value, source_name) in recomputed_all.items():
+            matches.append((source_name, value, 2, f"{key}: {value:g}"))
+
+    if not matches:
+        gaps.append(
+            ReportingGap(
+                kind=GapKind.MISSING_DATA,
+                description="datos no localizables: el valor reportado no aparece en la tabla identificada.",
+            )
+        )
+        return Verdict(
+            status="inconclusive",
+            confidence=0.5,
+            evidence=Evidence(
+                source=citation,
+                text="Data check cannot be assessed: the reported value could not be located in the candidate table.",
+                location="",
+            ),
+            citation=citation,
+            notes="Data check cannot be assessed: datos no localizables.",
+            claim_id=claim.claim_id,
+            channel="data",
+            reporting_gaps=gaps,
+        )
+
+    unique_matches = list(dict.fromkeys(matches))
+    source_name, recomputed_value, line_number, exact_line = unique_matches[0]
+    reported_value = next(iter(reported.values()))
+    code_citation = _file_citation(paper_id, source_name)
+    # Line 2+ is the actual CSV/XLSX export line; CSV files expose exact provenance.
+    try:
+        rel_path = next(
+            p for p in data_files
+            if p == source_name.lower()
+        )
+        code_citation = make_paper_citation(paper_id, file=rel_path, line_number=max(2, line_number))
+    except (StopIteration, ValueError):
+        pass
+
+    consistency = _check_internal_consistency(data_files[source_name].df)
+    consistency_note = ""
+    if consistency:
+        consistency_note = " Internal consistency issue: " + "; ".join(consistency)
+
     claim_verdict = compare_reported_vs_recomputed(
         claim_id=claim.claim_id,
         claim=claim.text,
-        reported=reported_used,
-        recomputed=recomputed_used,
+        reported={"reported_value": reported_value},
+        recomputed={"reported_value": recomputed_value},
         citations={"text": citation, "code": code_citation},
     )
 
     status = _STATUS_MAP.get(claim_verdict.status, "inconclusive")
+    if consistency:
+        status = "failed"
     return Verdict(
         status=status,
         confidence=0.8,
         evidence=Evidence(
             source=citation,
-            text=(
-                f"Reported: {reported_used}; recomputed: {recomputed_used} "
-                f"(from {', '.join(sources)})"
-            ),
-            location=", ".join(sources),
+            text=claim.text[:5000],
+            location=source_name,
         ),
         citation=citation,
-        notes=claim_verdict.notes,
+        notes=(
+            claim_verdict.notes
+            + consistency_note
+            + f" | {citation} | {code_citation}"
+        ),
         claim_id=claim.claim_id,
         channel="data",
         reporting_gaps=list(claim_verdict.reporting_gaps) + gaps,

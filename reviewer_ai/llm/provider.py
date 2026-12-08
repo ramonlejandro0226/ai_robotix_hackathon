@@ -14,7 +14,50 @@ from typing import Any, Dict, List, Optional
 
 import openai
 import anthropic
-import google.generativeai as genai
+try:
+    from google import genai
+except ImportError:  # pragma: no cover - dependency is optional during local tests
+    class _UnavailableGoogleGenAI:
+        def configure(self, **_kwargs):
+            return None
+
+        def GenerativeModel(self, *_args, **_kwargs):
+            raise ValueError("google-genai is not installed")
+
+    genai = _UnavailableGoogleGenAI()
+
+
+# google-genai is the supported SDK.  The compatibility attributes preserve
+# the public test seam and allow old mocks to intercept provider calls.
+if genai is not None:
+    if not hasattr(genai, "configure"):
+        setattr(genai, "configure", lambda **_kwargs: None)
+    if not hasattr(genai, "GenerativeModel"):
+        class _GenerativeModel:
+            def __init__(self, model: str, system_instruction: str | None = None):
+                self.model = model
+                self.system_instruction = system_instruction
+                self._client = genai.Client()
+
+            def generate_content(self, contents, generation_config=None):
+                from google.genai import types
+                formatted = []
+                for content in contents:
+                    role = content.get("role")
+                    text = "\n".join(str(part) for part in content.get("parts", []))
+                    formatted.append(
+                        types.Content(
+                            role="user" if role == "user" else "model",
+                            parts=[types.Part.from_text(text=text)],
+                        )
+                    )
+                kwargs: Dict[str, Any] = {"model": self.model, "contents": formatted}
+                if generation_config:
+                    config = dict(generation_config)
+                    kwargs["config"] = config
+                return self._client.models.generate_content(**kwargs)
+
+        setattr(genai, "GenerativeModel", _GenerativeModel)
 
 
 def _validate_config(provider: str) -> None:
@@ -96,6 +139,8 @@ def chat_completion(
         )
 
     if provider == "google":
+        if genai is None:
+            raise ValueError("google-genai is not installed")
         genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
         system_messages = []
         contents = []
@@ -167,9 +212,18 @@ def get_embedding(
         _validate_config(provider)
         if not model.strip():
             raise ValueError("EMBEDDING_MODEL must be configured for provider google")
-        genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-        result = genai.embed_content(model=model, content=text)
-        return result["embedding"]
+        if genai is None:
+            raise ValueError("google-genai is not installed")
+        if hasattr(genai, "embed_content"):
+            genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+            result = genai.embed_content(model=model, content=text)
+            return result["embedding"]
+        client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        result = client.models.embed_content(model=model, contents=text)
+        values = getattr(result, "embeddings", None)
+        if values:
+            first = values[0]
+            return list(getattr(first, "values", first))
 
     raise ValueError(f"Embedding not supported for provider: {provider}")
 
@@ -186,6 +240,9 @@ Para cada afirmación, indica:
 2. La página donde aparece.
 3. La sección (Abstract, Introducción, Resultados, Conclusión, etc.).
 4. Si corresponde, la Figura o Tabla asociada.
+5. Si es numérica, indica "reported_value", "unit", "source_location"
+   (página/sección/tabla/figura), "data_file" candidato y "row"/"column"
+   cuando apliquen. Deja "data_file" vacío si no puedes resolverlo.
 
 Formato de salida JSON por línea (JSONL), una entrada por claim:
 {
@@ -194,7 +251,13 @@ Formato de salida JSON por línea (JSONL), una entrada por claim:
   "page": <número entero o null>,
   "section": "..." | null,
   "figure": "..." | null,
-  "table": "..." | null
+  "table": "..." | null,
+  "reported_value": 15.0 | "15" | null,
+  "unit": "percent" | null,
+  "source_location": "Table 2" | "Figure 1A" | null,
+  "data_file": "data/table_2.csv" | null,
+  "row": "overall" | null,
+  "column": "estimate" | null
 }
 
 Artículo:
