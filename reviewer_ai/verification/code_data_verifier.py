@@ -338,6 +338,46 @@ def _check_internal_consistency(df: pd.DataFrame) -> List[str]:
 # Data verification
 # ---------------------------------------------------------------------------
 
+def _supplementary_id(value: str) -> str:
+    """Canonical supplementary identifier: ``2`` -> ``S2``; ``S3`` stays."""
+    upper = value.upper()
+    return upper if upper.startswith("S") else "S" + upper
+
+
+def _quoted_sheet_names(segment: str) -> list[str]:
+    """Names wrapped in straight or typographic single/double quotes."""
+    return [
+        match.group(1)
+        for match in re.finditer(
+            r"['‘’\"“”]([A-Za-z][A-Za-z0-9_-]*)['‘’\"“”]", segment
+        )
+    ]
+
+
+def _unquoted_sheet_names(segment: str) -> list[str]:
+    """Comma/``and`` list fallback for sources that lost the quotes.
+
+    Stops at the first clause that is not a single sheet name, so prose such
+    as "the column labels ..." never leaks into the target list.
+    """
+    names: list[str] = []
+    for chunk in segment.split(","):
+        chunk_names: list[str] = []
+        valid = True
+        for piece in re.split(r"(?i)\band\b", chunk):
+            words = re.findall(r"[A-Za-z][A-Za-z0-9_-]*", piece)
+            if not words:
+                continue
+            if len(words) != 1:
+                valid = False
+                break
+            chunk_names.append(words[0])
+        if not valid:
+            break
+        names.extend(chunk_names)
+    return names
+
+
 def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
     """Extract generic corrected table/figure/sheet/column targets."""
     text = re.sub(r"\s+", " ", correction_text or "")
@@ -347,21 +387,20 @@ def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
     sheets: set[str] = set()
     columns: set[str] = set()
 
+    # A "Supplementary Table N" target becomes only S<N>; the bare N must
+    # never be registered, or claims about the main paper's Table N are
+    # falsely marked as corrected.
     for match in re.finditer(
-        r"(?is)Supplementary\s*(?:Table|Tabla)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
+        r"(?is)(Supplementary\s*)?(?:Table|Tabla)\s*"
+        r"([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
         text,
     ):
-        value = normalize_table_figure_id("Table " + match.group(1))
-        if value:
-            tables.add("S" + value if not value.upper().startswith("S") else value.upper())
-
-    for match in re.finditer(
-        r"(?is)(?:Table|Tabla)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
-        text,
-    ):
-        value = normalize_table_figure_id(match.group(1))
-        if value:
-            tables.add(value)
+        value = normalize_table_figure_id(match.group(2))
+        if not value:
+            continue
+        if match.group(1):
+            value = _supplementary_id(value)
+        tables.add(value)
 
     for match in re.finditer(
         r"(?is)(?:Figure|Fig\.?|Figura)\s*([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
@@ -385,8 +424,12 @@ def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
         compact,
     ):
         value = normalize_table_figure_id(match.group(1))
-        if value:
-            tables.add(value)
+        if not value:
+            continue
+        prefix = compact[max(0, match.start() - 13):match.start()].casefold()
+        if prefix.endswith("supplementary"):
+            value = _supplementary_id(value)
+        tables.add(value)
     for match in re.finditer(
         r"(?i)(?:figure|figura|fig)([A-Za-z]?[0-9]+[A-Za-z0-9]*)",
         compact,
@@ -396,12 +439,15 @@ def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
             figures.add(value)
 
     sheet_match = re.search(
-        r"(?is)worksheets?\s*(?:labelled|labeled|named)?\s*['’]?([^.;]+)",
+        r"(?is)worksheets?\s*(?:labelled|labeled|named)?\s*([^.;]*)",
         text,
     )
     if sheet_match:
-        for sheet in re.findall(r"[A-Za-z][A-Za-z0-9_-]*", sheet_match.group(1)):
-            sheets.add(sheet)
+        segment = sheet_match.group(1)
+        # Prefer the explicitly quoted names; only fall back to a strict
+        # comma/"and" list when the source lost its quotes (PDF variants).
+        found = _quoted_sheet_names(segment) or _unquoted_sheet_names(segment)
+        sheets.update(found)
 
     for match in re.finditer(
         r"(?i)\b([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+)\b",
@@ -427,6 +473,29 @@ def _extract_correction_targets(correction_text: str) -> dict[str, list[str]]:
     }
 
 
+def _claim_sheet_names(claim: Claim) -> set[str]:
+    """Real sheet names explicitly attached to a claim.
+
+    Only an explicit ``file.xlsx#Sheet`` attachment or a "worksheet X"
+    mention counts; the file basename is never searched as a substring.
+    """
+    names: set[str] = set()
+    data_file = (claim.data_file or "").replace("\\", "/")
+    if "#" in data_file:
+        sheet = data_file.rsplit("#", 1)[1].strip()
+        if sheet:
+            names.add(sheet.casefold())
+    for value in (claim.source_location, claim.row, claim.column):
+        if value is None:
+            continue
+        for match in re.finditer(
+            r"(?i)\bworksheet\s*['‘’\"]?([A-Za-z][A-Za-z0-9_-]*)",
+            str(value),
+        ):
+            names.add(match.group(1).casefold())
+    return names
+
+
 def _apply_documented_correction(
     claim: Claim,
     correction_text: str,
@@ -435,8 +504,11 @@ def _apply_documented_correction(
     targets = _extract_correction_targets(correction_text)
     claimed_table = normalize_table_figure_id(claim.table)
     claimed_figure = normalize_table_figure_id(claim.figure)
+    claimed_tables = {claimed_table} if claimed_table else set()
+    if claimed_table and re.search(r"(?i)\bsupplementary\b", str(claim.table)):
+        claimed_tables.add(_supplementary_id(claimed_table))
 
-    if claimed_table and claimed_table in targets["tables"]:
+    if claimed_tables & set(targets["tables"]):
         return True, (
             "La fuente fue corregida para la misma tabla; el valor original "
             "puede estar superado y debe evaluarse contra la corrección."
@@ -453,11 +525,12 @@ def _apply_documented_correction(
             "el claim fue invertida o corregida."
         )
 
-    if claim.data_file:
-        relative = claim.data_file.replace("\\", "/").lower()
-        if any(sheet.lower() in relative for sheet in targets["sheets"]):
+    claim_sheets = _claim_sheet_names(claim)
+    if claim_sheets:
+        corrected_sheets = {sheet.casefold() for sheet in targets["sheets"]}
+        if claim_sheets & corrected_sheets:
             return True, (
-                "La hoja o archivo indicado fue corregido estructuralmente."
+                "La hoja indicada fue corregida estructuralmente."
             )
     return False, ""
 
