@@ -241,8 +241,47 @@ def _validate_config(provider: str) -> None:
     elif provider == "google":
         if not os.getenv("GOOGLE_API_KEY"):
             raise ValueError("GOOGLE_API_KEY environment variable not set")
+    elif provider == "openai_compatible":
+        # Local servers (Ollama, LM Studio) need no key; hosted compatible
+        # endpoints supply one through LLM_API_KEY.  Never require OPENAI_API_KEY.
+        return None
     else:
         raise ValueError(f"Unknown LLM provider: {provider}")
+
+
+#: Default endpoint for a local OpenAI-compatible server (Ollama).
+_DEFAULT_LOCAL_BASE_URL = "http://localhost:11434/v1"
+#: Ollama ignores the key, but the OpenAI SDK requires a non-empty value.
+_DEFAULT_LOCAL_API_KEY = "ollama"
+
+
+def _local_client(base_url_env: str, api_key_env: str) -> "openai.OpenAI":
+    """Build an OpenAI-compatible client from ``.env`` (local-first defaults)."""
+    base_url = (
+        (os.getenv(base_url_env) or "").strip()
+        or (os.getenv("LLM_BASE_URL") or "").strip()
+        or _DEFAULT_LOCAL_BASE_URL
+    )
+    api_key = (
+        (os.getenv(api_key_env) or "").strip()
+        or (os.getenv("LLM_API_KEY") or "").strip()
+        or _DEFAULT_LOCAL_API_KEY
+    )
+    return openai.OpenAI(base_url=base_url, api_key=api_key)
+
+
+def _hashed_embedding(text: str, dimensions: int = 256) -> List[float]:
+    """Deterministic local hashed bag-of-words vector (no network)."""
+    vector = [0.0] * dimensions
+    for token in re.findall(r"[^\W_]+", text.casefold(), flags=re.UNICODE):
+        index = int.from_bytes(
+            hashlib.sha256(token.encode("utf-8")).digest()[:4], "big"
+        ) % dimensions
+        vector[index] += 1.0
+    magnitude = math.sqrt(sum(value * value for value in vector))
+    if magnitude:
+        vector = [value / magnitude for value in vector]
+    return vector
 
 
 def _merge_consecutive_roles(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
@@ -279,6 +318,19 @@ def chat_completion(
 
     if provider == "openai":
         client = openai.OpenAI()
+        response = _retry_call(
+            lambda: client.chat.completions.create(
+                model=model,
+                messages=messages,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        )
+        return response.choices[0].message.content or ""
+
+    if provider == "openai_compatible":
+        # Ollama / LM Studio / Groq / OpenRouter: same OpenAI wire format.
+        client = _local_client("LLM_BASE_URL", "LLM_API_KEY")
         response = _retry_call(
             lambda: client.chat.completions.create(
                 model=model,
@@ -376,17 +428,22 @@ def get_embedding(
     if provider == "anthropic":
         # Anthropic has no embeddings API. Use a deterministic local hashed
         # bag-of-words vector so retrieval works without sending text elsewhere.
-        dimensions = 256
-        vector = [0.0] * dimensions
-        for token in re.findall(r"[^\W_]+", text.casefold(), flags=re.UNICODE):
-            index = int.from_bytes(
-                hashlib.sha256(token.encode("utf-8")).digest()[:4], "big"
-            ) % dimensions
-            vector[index] += 1.0
-        magnitude = math.sqrt(sum(value * value for value in vector))
-        if magnitude:
-            vector = [value / magnitude for value in vector]
-        return vector
+        return _hashed_embedding(text)
+
+    if provider == "openai_compatible":
+        # Use the endpoint only when an embedding model is configured;
+        # otherwise fall back to the local hashed vector (works with servers
+        # that only host a chat model, such as a plain Ollama install).
+        if not model.strip():
+            return _hashed_embedding(text)
+        client = _local_client("EMBEDDING_BASE_URL", "EMBEDDING_API_KEY")
+        response = _retry_call(
+            lambda: client.embeddings.create(
+                model=model,
+                input=text,
+            )
+        )
+        return response.data[0].embedding
 
     if provider == "google":
         _validate_config(provider)

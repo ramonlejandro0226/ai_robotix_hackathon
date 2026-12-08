@@ -281,11 +281,17 @@ def _is_verbatim_quote(quote: object, source: str) -> bool:
 def _embedding_is_configured() -> bool:
     provider = settings.EMBEDDING_PROVIDER
     model = settings.EMBEDDING_MODEL.strip()
+    if provider == "anthropic":
+        return True
+    if provider == "openai_compatible":
+        # Local hashed fallback is always available; only call the endpoint
+        # when the user explicitly chose an embedding model.
+        return bool(model)
     key_name = {
         "openai": "OPENAI_API_KEY",
         "google": "GOOGLE_API_KEY",
     }.get(provider)
-    return provider == "anthropic" or bool(model and key_name and os.getenv(key_name))
+    return bool(model and key_name and os.getenv(key_name))
 
 
 def _rank_evidence_chunks(

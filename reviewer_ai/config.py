@@ -35,16 +35,22 @@ class Settings:
     """Runtime settings loaded from environment variables."""
 
     # --- LLM ---
-    LLM_PROVIDER: Literal["openai", "anthropic", "google"] = _get_choice(
-        "LLM_PROVIDER", ["openai", "anthropic", "google"], "openai"
+    LLM_PROVIDER: Literal["openai", "anthropic", "google", "openai_compatible"] = _get_choice(
+        "LLM_PROVIDER",
+        ["openai", "anthropic", "google", "openai_compatible"],
+        "openai",
     )
     # Model IDs change over time and differ by provider; require explicit
     # configuration rather than silently selecting a stale default.
     LLM_MODEL: str = _get("LLM_MODEL", "")
 
     # --- Embeddings ---
-    EMBEDDING_PROVIDER: Literal["openai", "anthropic", "google"] = _get_choice(
-        "EMBEDDING_PROVIDER", ["openai", "anthropic", "google"], "openai"
+    EMBEDDING_PROVIDER: Literal[
+        "openai", "anthropic", "google", "openai_compatible"
+    ] = _get_choice(
+        "EMBEDDING_PROVIDER",
+        ["openai", "anthropic", "google", "openai_compatible"],
+        "openai",
     )
     EMBEDDING_MODEL: str = _get("EMBEDDING_MODEL", "")
 
