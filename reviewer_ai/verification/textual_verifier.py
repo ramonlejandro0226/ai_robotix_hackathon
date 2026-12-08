@@ -20,7 +20,6 @@ Phase-2 honesty rules (do not regress):
 
 from __future__ import annotations
 
-import json
 import math
 import os
 import re
@@ -35,6 +34,7 @@ from reviewer_ai.core.models import Claim, Evidence, Paper, Verdict
 # ``reviewer_ai.core.citations`` puts ``src/`` on ``sys.path`` when imported,
 # which is why it is imported before ``ai_reviewer.contracts`` below.
 from reviewer_ai.core.citations import make_paper_citation, parse_citation
+from reviewer_ai.llm.json_utils import parse_llm_json
 from reviewer_ai.llm.provider import PROMPT_VERDICT, chat_completion, get_embedding
 from ai_reviewer.contracts import (
     ClaimVerdict,
@@ -467,10 +467,14 @@ def verify_claims(
 
         try:
             response_text = chat_completion(llm_provider, llm_model, messages, temperature=0.0)
-            parsed = json.loads(response_text.strip())
-            if not isinstance(parsed, dict):
-                raise ValueError("la respuesta del LLM no es un objeto JSON")
-            verdict_data = parsed
+            # Tolerant parse: JSONL / array / fenced / prose-wrapped answers.
+            parsed_verdicts = parse_llm_json(response_text)
+            if parsed_verdicts:
+                verdict_data = parsed_verdicts[0]
+            else:
+                raise ValueError(
+                    "no se pudo recuperar un objeto JSON de la respuesta del LLM"
+                )
         except Exception as e:
             llm_error = str(e)
 

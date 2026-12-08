@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -14,6 +13,7 @@ import pandas as pd
 from reviewer_ai.core.models import Claim, Paper
 from reviewer_ai.core.citations import normalize_table_figure_id
 from ai_reviewer.contracts import ExtractedClaim, GapKind, ReportingGap
+from reviewer_ai.llm.json_utils import parse_llm_json
 from reviewer_ai.llm.provider import chat_completion, PROMPT_EXTRACT_CLAIMS
 
 
@@ -243,27 +243,10 @@ def extract_claims(
     except Exception as e:
         raise RuntimeError(f"LLM call failed during claim extraction: {e}")
 
-    # Parse JSONL output from LLM
+    # Parse the LLM JSON output tolerantly: JSONL, array or single object.
     claims: List[Claim] = []
     seen_texts: set = set()
-    for line in response_text.strip().split("\n"):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            if gaps is not None:
-                gaps.append(
-                    ReportingGap(
-                        kind=GapKind.MISSING_EVIDENCE,
-                        description=(
-                            "An LLM claim response line was not valid JSON and "
-                            "was discarded."
-                        ),
-                    )
-                )
-            continue  # skip malformed lines
+    for data in parse_llm_json(response_text):
         if not isinstance(data, dict):
             continue
 
