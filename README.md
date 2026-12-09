@@ -19,12 +19,17 @@ sistema nunca inventa citas, valores ni evidencia.
 - **Extracción tolerante**: acepta JSONL, arrays JSON y bloques de código
   cercados devueltos por el LLM (`parse_llm_json`); nunca lanza por una
   respuesta mal formada.
+- **Cobertura completa por tandas**: extrae páginas completas del paper en
+  llamadas acotadas, prioriza Resultados/Tablas/Figuras y deduplica claims con
+  numeración global; los límites configurados generan brechas explícitas.
 - **Verificación textual**: recuperación por páginas/secciones con embeddings y
   re-clasificación por LLM. Todo fragmento citado debe aparecer literalmente en
   la fuente extraída del PDF.
 - **Verificación numérica determinista**: compara la celda indicada
   (`data_file`, `row`, `column`) con el valor reportado, aplicando el redondeo
-  de los decimales declarados. Una columna arbitraria no produce `Verified`.
+  de los decimales declarados. Los claims con varios valores solo se verifican
+  cuando todos coinciden en la misma fila. Una columna arbitraria no produce
+  `Verified`.
 - **Sandbox de código**: ejecución en un directorio temporal aislado con timeout
   configurable; `.rda`/`.Rd` se marcan como `not_runnable` (no son errores).
 - **Multi-proveedor**: OpenAI, Anthropic, Google y endpoints compatibles con la
@@ -161,7 +166,8 @@ outputs/
 Cada dossier incluye: resumen extractivo, claims numerados con su cita, estado
 por claim (`Verified`, `Contradicted`, `Cannot be assessed`), evidencia literal,
 brechas de reporte separadas de problemas documentados, preguntas para autores y
-una recomendación determinista con su confianza.
+una recomendación determinista con su confianza. La confianza de claims no
+evaluables se muestra como `n/a` (JSON `null`).
 
 ---
 

@@ -29,6 +29,12 @@
 
 ## Current Build Status
 
+- **Latest verification (2026-12-08):** `.\.venv\Scripts\python.exe -m pytest -q` → **295 passed**; offline CLI → 5 dossiers and collection summary.
+- Textual quotes tolerate NFKC ligatures, line-wrap hyphens, whitespace, case, and typographic quote/dash variants while preserving the 12-character minimum. Section-only citation details are dropped only when the cited page exists in the on-disk paper PDF; file citations remain strict.
+- Claims can carry `reported_values` with optional row/column/label provenance. All values must match within one unambiguous data row; partial matches stay unassessed and become documented discrepancies. Dossier JSON preserves this provenance.
+- Full on-disk papers are extracted in page-aligned batches, with Results/Table/Figure pages prioritized, global deduplication/numbering, configurable `CLAIM_EXTRACT_BUDGET_CHARS` (default 12000) and `CLAIM_EXTRACT_MAX_CLAIMS` (default 40). Evidence context defaults to 12000 characters and records only actual truncation.
+- `Cannot be assessed` verdicts render confidence as `n/a` and serialize it as JSON `null`; Verified/Contradicted retain numeric confidence.
+- **Latest live attempt:** provider/model/key checks passed without printing values, but the Meigs review produced no new output and remained active for over 15 minutes. The attempt was stopped; existing `outputs_prueba` files predate it and were not audited as its results. Do not retry until the endpoint is confirmed responsive.
 - Phase 1 validation functions and adversarial tests are implemented.
 - Phase 2 legacy citation, extraction, verification, pipeline, output, and provider fixes are implemented.
 - Phases 1–3 are implemented: validation, legacy fixes, and page/section retrieval with citations checked against extracted, existing sources. Positive/negative textual verdicts require an exact quote; figures/tables are accepted only when extracted from the actual PDF.
@@ -38,7 +44,7 @@
 - `--claims-file` accepts manual claims (`{paper_id: [...]}` or a list for a single paper), validates them with `ExtractedClaim`, discards invalid entries with a reporting gap, and marks dossiers with `claims_source=manual`. Papers not listed keep normal LLM extraction; offline runs record that the textual channel was not assessed.
 - The live five-paper run was attempted, but the configured Google key was rejected. It wrote five honest 0-claim dossiers with no `Verified` findings. A usable key is still needed for a real manual review of those papers.
 - A later single-paper live attempt (paper 01) was also rejected with HTTP 400 `API_KEY_INVALID`; it produced a 0-claim dossier, did not retry the auth failure, and logged no secret.
-- A live single-paper run against the locally configured `openai_compatible` endpoint (Ollama, 2026-12-08) completed normally: 9 claims extracted, all `Cannot be assessed` (0 `Verified`, 0 `Contradicted`). The local model supplied no literal evidence/provenance, so no positive verdict was fabricated. The run is captured in `examples/outputs_prueba/`.
+- A prior live single-paper run against the locally configured `openai_compatible` endpoint (Ollama, 2026-12-08) completed normally: 9 claims extracted, all `Cannot be assessed` (0 `Verified`, 0 `Contradicted`). This is historical output captured in `examples/outputs_prueba/`, not the latest attempt.
 - Numeric claims now carry optional structured provenance (`reported_value`, `unit`, `source_location`, `data_file`, `row`, `column`) and are Pydantic-validated. Ambiguous or missing data files degrade to `Cannot be assessed`.
 - Data verification resolves named tables/figures or exact candidate cells; arbitrary column means do not create `Verified` verdicts.
 - Offline dossiers use an extractive abstract summary and explicit insufficient-evidence recommendation confidence.

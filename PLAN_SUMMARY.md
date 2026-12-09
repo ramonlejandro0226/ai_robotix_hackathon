@@ -375,3 +375,36 @@ nuevas), sin debilitar aserciones existentes.
 - Verificación final: `python3 -m pytest -q` → **281 passed**; suite adversarial
   → **11 passed**; `git diff --check` limpio; escaneo de secretos en las salidas
   sin coincidencias.
+
+### Fase 11 — cobertura textual, claims multinuméricos y confianza ✅
+
+La suite pasó de **281 a 295 tests verdes** (14 pruebas nuevas), sin modificar
+aserciones anteriores. `pip check` ya estaba limpio al iniciar esta fase.
+
+| Cambio | Commit |
+|--------|--------|
+| Citas verbatim normalizadas con NFKC, ligaduras, comillas/guiones tipográficos, espacios y guiones de fin de línea; validación del dossier usa la misma regla. | `3273031` |
+| Confianza nula para claims no evaluables, `n/a` en Markdown y promedio de recomendación solo sobre confianzas disponibles. | `916eecc` |
+| `reported_values` validado con Pydantic, comparación de todos los números en una misma fila, discrepancias parciales documentadas y provenance incluido en el JSON. | `d6911f1` |
+| Extracción page-aligned del PDF completo en tandas, prioridad Resultados/Tablas/Figuras, deduplicación y numeración global; límites configurables (12 000 chars/40 claims) y canonicalización de cita de página comprobada. | `a446a02` |
+
+- Los IDs de sección de una cita de página se descartan y se conserva la página
+  canónica solo si el PDF fuente existe y esa página está en el inventario.
+  Figure/Table se preservan únicamente cuando esa combinación está registrada;
+  citas de archivos mantienen resolución estricta.
+- Los PDFs en disco usan los límites configurables nuevos. Se mantiene la ruta
+  de compatibilidad histórica (24 000 chars, una sola extracción acotada) para
+  callers de prueba/legacy que construyen `Paper` sin un archivo PDF existente.
+- `.env.example` y README documentan `CLAIM_EXTRACT_BUDGET_CHARS`,
+  `CLAIM_EXTRACT_MAX_CLAIMS` y `EVIDENCE_CONTEXT_MAX_CHARS`. Un recorte de
+  evidencia se registra solo si ocurrió; alcanzar el límite de claims genera
+  un gap `TRUNCATED_TEXT`.
+- Ejecución offline final: **5 dossiers JSON y el resumen de colección**
+  generados en `outputs_offline/`; no se llamaron providers.
+- El preflight live confirmó presencia de `.env`, provider, modelo y la
+  credencial correspondiente (solo estados booleanos). El intento único de
+  Meigs no terminó tras más de 15 minutos; se detuvo el proceso sin una
+  respuesta final. `outputs_prueba/` no cambió y sus archivos preexistentes no
+  se atribuyen a este intento ni se auditaron como resultado actual. Pendiente:
+  confirmar que el endpoint LLM está respondiendo y volver a ejecutar/auditar
+  Meigs una sola vez.
