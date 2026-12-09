@@ -48,10 +48,14 @@ from ai_reviewer.contracts import (
 from ai_reviewer.validation import sanitize_llm_verdict
 
 
-# Documented budget: the evidence context handed to the LLM is never longer
-# than this. When the assembled context has to be cut to fit, the caller must
-# record a TRUNCATED_TEXT reporting gap (never a silent truncation).
-EVIDENCE_CONTEXT_MAX_CHARS = 6000
+# The evidence context is bounded; any actual cut is recorded as a gap.
+try:
+    EVIDENCE_CONTEXT_MAX_CHARS = max(
+        1, int(os.getenv("EVIDENCE_CONTEXT_MAX_CHARS", "12000"))
+    )
+except ValueError:
+    EVIDENCE_CONTEXT_MAX_CHARS = 12000
+_LEGACY_EVIDENCE_CONTEXT_MAX_CHARS = 6000
 
 # Page markers emitted by reviewer_ai.ingest.pdf_parser:
 # ``\n--- PAGE <n> ---\n<text>\n`` per page.
@@ -388,6 +392,11 @@ def _retrieve_evidence_context(
     paper: Paper, claim: Claim
 ) -> Tuple[str, bool, List[EvidenceChunk], Optional[str]]:
     ranked, fallback_reason = _rank_evidence_chunks(paper, claim)
+    budget = (
+        EVIDENCE_CONTEXT_MAX_CHARS
+        if Path(paper.pdf_path).is_file()
+        else min(EVIDENCE_CONTEXT_MAX_CHARS, _LEGACY_EVIDENCE_CONTEXT_MAX_CHARS)
+    )
     parts: List[str] = []
     used_chunks: List[EvidenceChunk] = []
     used_chars = 0
@@ -396,7 +405,7 @@ def _retrieve_evidence_context(
         label = f"{chunk.citation}\n" if chunk.citation else ""
         part = label + chunk.text
         separator = "\n\n" if parts else ""
-        remaining = EVIDENCE_CONTEXT_MAX_CHARS - used_chars - len(separator)
+        remaining = budget - used_chars - len(separator)
         if remaining <= 0:
             truncated = True
             break
@@ -449,6 +458,41 @@ def _claim_location_citation(
         if candidate in known_citations and candidate not in candidates:
             candidates.append(candidate)
     return candidates[0] if candidates else ""
+
+
+def _canonicalize_llm_citation(
+    paper: Paper,
+    citation: object,
+    known_citations: dict[str, str],
+) -> object:
+    """Drop uncheckable page sections; keep file and figure/table citations strict."""
+    if not isinstance(citation, str) or citation in known_citations:
+        return citation
+    parsed = parse_citation(citation)
+    page = parsed.get("page")
+    if page is None or not Path(paper.pdf_path).is_file():
+        return citation
+    try:
+        page_citation = make_paper_citation(paper.paper_id, page)
+    except ValueError:
+        return citation
+    if page_citation not in known_citations:
+        return citation
+    if parsed.get("figure") or parsed.get("table"):
+        try:
+            figure_citation = make_paper_citation(
+                paper.paper_id, page, figure=parsed.get("figure")
+            ) if parsed.get("figure") else ""
+            table_citation = make_paper_citation(
+                paper.paper_id, page, table=parsed.get("table")
+            ) if parsed.get("table") else ""
+        except ValueError:
+            return page_citation
+        if figure_citation in known_citations:
+            return figure_citation
+        if table_citation in known_citations:
+            return table_citation
+    return page_citation
 
 
 # ---------------------------------------------------------------------------
@@ -506,7 +550,9 @@ def verify_claims(
         except Exception as e:
             llm_error = str(e)
 
-        raw_citation = verdict_data.get("citation")
+        raw_citation = _canonicalize_llm_citation(
+            paper, verdict_data.get("citation"), known_sources
+        )
         raw_evidence = verdict_data.get("evidence")
         if truncated:
             reporting_gaps.append(
@@ -514,7 +560,14 @@ def verify_claims(
                     kind=GapKind.TRUNCATED_TEXT,
                     description=(
                         "La evidencia textual se recortó a "
-                        + str(EVIDENCE_CONTEXT_MAX_CHARS)
+                        + str(
+                            EVIDENCE_CONTEXT_MAX_CHARS
+                            if Path(paper.pdf_path).is_file()
+                            else min(
+                                EVIDENCE_CONTEXT_MAX_CHARS,
+                                _LEGACY_EVIDENCE_CONTEXT_MAX_CHARS,
+                            )
+                        )
                         + " caracteres para armar el contexto del claim "
                         + claim.claim_id
                         + "."

@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import pymupdf
 
 from ai_reviewer.contracts import GapKind, ReportingGap
 from reviewer_ai.core.citations import validate_citation_format
@@ -255,6 +256,32 @@ def test_nonexistent_page_and_file_line_citations_remain_rejected(
             verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
         assert verdict.status == "inconclusive"
         assert verdict.citation != citation
+
+
+def test_real_page_with_uncheckable_section_is_canonicalized(
+    tmp_path: Path,
+) -> None:
+    paper = _paper("\n--- PAGE 3 ---\nResults: HbA1c rose 15%.\n")
+    paper.path = tmp_path
+    paper.pdf_path = tmp_path / "paper.pdf"
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), "Results: HbA1c rose 15%.")
+    document.save(str(paper.pdf_path))
+    document.close()
+    claim = Claim(claim_id="C-01", text="HbA1c rose 15%", page=3)
+
+    with patch.object(
+        textual_module,
+        "chat_completion",
+        return_value=_verdict_payload(
+            evidence="Results: HbA1c rose 15%.",
+            citation="[01_Meigs | pág. 3, sección Invented Section]",
+        ),
+    ):
+        verdict = verify_claims(paper, [claim], "openai", "gpt-4o-mini")[0]
+
+    assert verdict.status == "verified"
+    assert verdict.citation == "[01_Meigs | pág. 3]"
 
 
 def test_existing_figure_and_verbatim_quote_can_be_verified() -> None:
@@ -549,3 +576,89 @@ def test_extract_claims_small_paper_adds_no_gap() -> None:
 
     assert len(claims) == 1
     assert gaps == []
+
+
+def test_extract_claims_batches_real_paper_and_renumbers_deduplicated_claims(
+    tmp_path: Path, monkeypatch
+) -> None:
+    raw_text = "".join(
+        f"\n--- PAGE {number} ---\nResults: claim from page {number} is supported.\n"
+        for number in range(1, 5)
+    )
+    paper = _paper(raw_text)
+    paper.path = tmp_path
+    paper.pdf_path = tmp_path / "paper.pdf"
+    paper.pdf_path.write_bytes(b"fixture PDF marker")
+    monkeypatch.setenv("CLAIM_EXTRACT_BUDGET_CHARS", "20")
+    monkeypatch.setenv("CLAIM_EXTRACT_MAX_CLAIMS", "40")
+
+    calls = []
+
+    def fake_chat(_provider, _model, messages, temperature=0.0, **_kwargs):
+        prompt = messages[-1]["content"]
+        calls.append(prompt)
+        page = int(re.search(r"--- PAGE (\d+) ---", prompt).group(1))
+        text = (
+            "The same result is reported."
+            if page in {1, 2}
+            else f"Distinct result from page {page}."
+        )
+        return json.dumps(
+            {
+                "claim_id": f"model-id-{page}",
+                "text": text,
+                "page": page,
+                "reported_value": page,
+                "reported_values": (
+                    [{"value": 0.534, "label": "without score"}]
+                    if page == 3
+                    else []
+                ),
+            }
+        )
+
+    monkeypatch.setattr(extractor_module, "chat_completion", fake_chat)
+    gaps = []
+    claims = extract_claims(paper, "mock", "model", gaps=gaps)
+
+    assert len(calls) == 4
+    assert [claim.claim_id for claim in claims] == ["C-01", "C-02", "C-03"]
+    assert [claim.page for claim in claims] == [1, 3, 4]
+    assert claims[1].reported_values == [
+        {"value": 0.534, "label": "without score"}
+    ]
+    assert gaps == []
+
+
+def test_extract_claims_stops_at_configured_claim_cap_with_gap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    raw_text = "".join(
+        f"\n--- PAGE {number} ---\nResults: unique result from page {number}.\n"
+        for number in range(1, 5)
+    )
+    paper = _paper(raw_text)
+    paper.path = tmp_path
+    paper.pdf_path = tmp_path / "paper.pdf"
+    paper.pdf_path.write_bytes(b"fixture PDF marker")
+    monkeypatch.setenv("CLAIM_EXTRACT_BUDGET_CHARS", "20")
+    monkeypatch.setenv("CLAIM_EXTRACT_MAX_CLAIMS", "2")
+    calls = []
+
+    def fake_chat(_provider, _model, messages, temperature=0.0, **_kwargs):
+        prompt = messages[-1]["content"]
+        calls.append(prompt)
+        page = int(re.search(r"--- PAGE (\d+) ---", prompt).group(1))
+        return json.dumps(
+            {"claim_id": str(page), "text": f"Claim from page {page}.", "page": page}
+        )
+
+    monkeypatch.setattr(extractor_module, "chat_completion", fake_chat)
+    gaps = []
+    claims = extract_claims(paper, "mock", "model", gaps=gaps)
+
+    assert [claim.claim_id for claim in claims] == ["C-01", "C-02"]
+    assert len(calls) == 2
+    assert len(gaps) == 1
+    assert gaps[0].kind is GapKind.TRUNCATED_TEXT
+    assert "2" in gaps[0].description

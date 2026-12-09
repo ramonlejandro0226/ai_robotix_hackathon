@@ -76,6 +76,9 @@ copy .env.example .env
 | `LLM_RETRY_BASE_SECONDS` | Base del backoff exponencial con jitter (tope 60 s). |
 | `LLM_CACHE` | `on`/`off` para la caché en disco. |
 | `LLM_CACHE_DIR` | Carpeta de caché (por defecto `.llm_cache`, ignorada por Git). |
+| `CLAIM_EXTRACT_BUDGET_CHARS` | Presupuesto de texto por tanda de extracción (por defecto 12000; reduce este valor si el proveedor limita tokens por solicitud). |
+| `CLAIM_EXTRACT_MAX_CLAIMS` | Límite de claims por paper (por defecto 40); alcanzar el límite genera una brecha explícita. |
+| `EVIDENCE_CONTEXT_MAX_CHARS` | Máximo de caracteres de evidencia por claim (por defecto 12000; cualquier recorte se registra). |
 | `SANDBOX_TIMEOUT` | Timeout en segundos por ejecución de código. |
 
 La CLI activa la caché por defecto; `--no-cache` la desactiva para esa ejecución.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -17,12 +18,11 @@ from reviewer_ai.llm.json_utils import parse_llm_json
 from reviewer_ai.llm.provider import chat_completion, PROMPT_EXTRACT_CLAIMS
 
 
-# Documented budget: total characters of paper text sent to the LLM for one
-# extraction call. Whole pages are taken until the budget is exhausted -- a
-# page is never cut in half. When the paper does not fit, the claims found so
-# far are returned and a TRUNCATED_TEXT reporting gap is available to any
-# caller that passes a ``gaps`` list.
+# Compatibility budget used only when callers provide no on-disk source PDF.
 CLAIM_EXTRACT_BUDGET_CHARS = 24000
+# Production defaults for page-aligned extraction batches and per-paper claims.
+CLAIM_EXTRACT_DEFAULT_BUDGET_CHARS = 12000
+CLAIM_EXTRACT_MAX_CLAIMS = 40
 
 # Page markers emitted by reviewer_ai.ingest.pdf_parser:
 # ``\n--- PAGE <n> ---\n<text>\\n`` (same grammar as textual_verifier).
@@ -83,6 +83,43 @@ def _take_pages_within_budget(raw_text: str) -> Tuple[str, bool]:
     if not taken:
         return chunks[0], True
     return "".join(taken), truncated
+
+
+def _environment_limit(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+def _batch_page_chunks(raw_text: str, budget: int) -> List[str]:
+    """Pack whole, priority-ordered pages into bounded extraction requests."""
+    pages = [text for _page, text in _split_page_chunks(raw_text)]
+    pages.sort(
+        key=lambda page: (
+            0
+            if re.search(r"(?i)\b(?:results?|tables?|figures?|fig\.?)\b", page)
+            else 1,
+            int(match.group(1)) if (match := _PAGE_MARKER_RE.search(page)) else 0,
+        )
+    )
+    batches: List[str] = []
+    current: List[str] = []
+    current_chars = 0
+    for page in pages:
+        if current and current_chars + len(page) > budget:
+            batches.append("".join(current))
+            current = []
+            current_chars = 0
+        current.append(page)
+        current_chars += len(page)
+        if current_chars >= budget:
+            batches.append("".join(current))
+            current = []
+            current_chars = 0
+    if current:
+        batches.append("".join(current))
+    return batches
 
 
 def _build_data_context(paper: Paper, max_chars: int = 4000) -> str:
@@ -230,29 +267,40 @@ def extract_claims(
     llm_model: str,
     gaps: Optional[List] = None,
 ) -> List[Claim]:
-    """Extract claims from a paper by sending its text to the LLM.
+    """Extract claims in page-aligned batches and merge duplicate responses.
 
-    The text sent is assembled from whole page chunks and stays under
-    ``CLAIM_EXTRACT_BUDGET_CHARS`` characters.
-
-    When the paper does NOT fit the budget, the claims found so far are
-    returned AND the truncation is exposed: if the caller passes
-    ``gaps=[]``, a ``ReportingGap(kind=GapKind.TRUNCATED_TEXT)`` is appended
-    to it. Callers that pass only ``(paper, provider, model)`` keep the old
-    behaviour (``gaps`` is simply not used).
-
-    Duplicate claim texts are merged across chunks: same normalized text ->
-    one claim, keeping the first occurrence's metadata.
+    Papers with an on-disk PDF use the configurable 12,000-character default
+    and 40-claim cap. Each page is sent whole, Results/Table/Figure pages are
+    prioritized, and reaching the cap creates a visible truncation gap.
     """
-    paper_text, truncated = _take_pages_within_budget(paper.raw_text or "")
+    has_source_pdf = Path(paper.pdf_path).is_file()
+    if has_source_pdf:
+        budget = _environment_limit(
+            "CLAIM_EXTRACT_BUDGET_CHARS",
+            CLAIM_EXTRACT_DEFAULT_BUDGET_CHARS,
+        )
+        max_claims = _environment_limit(
+            "CLAIM_EXTRACT_MAX_CLAIMS", CLAIM_EXTRACT_MAX_CLAIMS
+        )
+        text_batches = _batch_page_chunks(paper.raw_text or "", budget)
+        legacy_truncated = False
+    else:
+        # Preserve the bounded legacy behavior for callers without a source PDF;
+        # production reviews always batch the extracted, on-disk paper.
+        paper_text, legacy_truncated = _take_pages_within_budget(
+            paper.raw_text or ""
+        )
+        text_batches = [paper_text] if paper_text else []
+        max_claims = CLAIM_EXTRACT_MAX_CLAIMS
+        budget = CLAIM_EXTRACT_BUDGET_CHARS
 
-    if truncated and gaps is not None:
+    if legacy_truncated and gaps is not None:
         gaps.append(
             ReportingGap(
                 kind=GapKind.TRUNCATED_TEXT,
                 description=(
                     "El artículo supera el presupuesto de "
-                    + str(CLAIM_EXTRACT_BUDGET_CHARS)
+                    + str(budget)
                     + " caracteres: solo se enviaron las primeras páginas "
                     "completas al LLM."
                 ),
@@ -260,33 +308,33 @@ def extract_claims(
         )
 
     data_context = _build_data_context(paper)
-    prompt = (
-        PROMPT_EXTRACT_CLAIMS
-        .replace("{{paper_text}}", paper_text)
-        .replace("{{data_context}}", data_context or "No data files found.")
-    )
-
-    # Send to LLM: messages format expects role "system" or "user"
-    messages = [
-        {"role": "system", "content": "Extrae afirmaciones principales de papers científicos. Responde en formato JSON."},
-        {"role": "user", "content": prompt},
-    ]
-
-    try:
-        response_text = chat_completion(llm_provider, llm_model, messages, temperature=0.0)
-    except Exception as e:
-        raise RuntimeError(f"LLM call failed during claim extraction: {e}")
-
-    # Parse the LLM JSON output tolerantly: JSONL, array or single object.
     claims: List[Claim] = []
     seen_texts: set = set()
-    for data in parse_llm_json(response_text):
-        if not isinstance(data, dict):
-            continue
-
+    cap_reached = False
+    for batch_index, paper_text in enumerate(text_batches):
+        prompt = (
+            PROMPT_EXTRACT_CLAIMS
+            .replace("{{paper_text}}", paper_text)
+            .replace("{{data_context}}", data_context or "No data files found.")
+        )
+        messages = [
+            {"role": "system", "content": "Extrae afirmaciones principales de papers científicos. Responde en formato JSON."},
+            {"role": "user", "content": prompt},
+        ]
         try:
+            response_text = chat_completion(
+                llm_provider, llm_model, messages, temperature=0.0
+            )
+        except Exception as e:
+            raise RuntimeError(f"LLM call failed during claim extraction: {e}")
+
+        for data in parse_llm_json(response_text):
+            if not isinstance(data, dict):
+                continue
+
+            try:
                 extracted = ExtractedClaim.model_validate(data)
-        except ValidationError:
+            except ValidationError:
                 text = data.get("text")
                 if not isinstance(text, str) or not text.strip():
                     continue
@@ -305,50 +353,72 @@ def extract_claims(
                     text=text,
                 )
 
-        text = extracted.text
-        if not text.strip():
-            if gaps is not None:
-                gaps.append(
-                    ReportingGap(
-                        kind=GapKind.MISSING_EVIDENCE,
-                        description=(
-                            "An LLM claim response without claim text was "
-                            "discarded."
-                        ),
+            text = extracted.text
+            if not text.strip():
+                if gaps is not None:
+                    gaps.append(
+                        ReportingGap(
+                            kind=GapKind.MISSING_EVIDENCE,
+                            description=(
+                                "An LLM claim response without claim text was "
+                                "discarded."
+                            ),
+                        )
                     )
-                )
-            continue
+                continue
 
-        # Deduplicate by normalized text (whitespace + case); keep the first
-        # occurrence's metadata (claim_id, page, section, figure, table).
-        normalized = " ".join(text.split()).casefold()
-        if normalized in seen_texts:
-            continue
-        seen_texts.add(normalized)
+            normalized = " ".join(text.split()).casefold()
+            if normalized in seen_texts:
+                continue
+            seen_texts.add(normalized)
 
-        claim_id = extracted.claim_id or f"C-{len(claims)+1}"
+            if len(claims) >= max_claims:
+                cap_reached = True
+                break
 
-        claim = Claim(
-            claim_id=claim_id,
-            text=text,
-            page=extracted.page,
-            section=extracted.section,
-            figure=normalize_table_figure_id(extracted.figure),
-            table=normalize_table_figure_id(extracted.table),
-            reported_value=extracted.reported_value,
-            reported_values=[
-                value.model_dump(exclude_none=True)
-                for value in extracted.reported_values
-            ],
-            unit=extracted.unit,
-            source_location=extracted.source_location,
-            data_file=extracted.data_file,
-            row=extracted.row,
-            column=extracted.column,
-            # citation will be filled later during textual verification
+            claim = Claim(
+                claim_id=(
+                    extracted.claim_id
+                    if not has_source_pdf
+                    else f"C-{len(claims) + 1:02d}"
+                ),
+                text=text,
+                page=extracted.page,
+                section=extracted.section,
+                figure=normalize_table_figure_id(extracted.figure),
+                table=normalize_table_figure_id(extracted.table),
+                reported_value=extracted.reported_value,
+                reported_values=[
+                    value.model_dump(exclude_none=True)
+                    for value in extracted.reported_values
+                ],
+                unit=extracted.unit,
+                source_location=extracted.source_location,
+                data_file=extracted.data_file,
+                row=extracted.row,
+                column=extracted.column,
+            )
+            claim = _validate_structured_fields(claim, paper, gaps)
+            claims.append(claim)
+
+        if cap_reached or (
+            has_source_pdf
+            and len(claims) >= max_claims
+            and batch_index < len(text_batches) - 1
+        ):
+            cap_reached = True
+            break
+
+    if cap_reached and gaps is not None:
+        gaps.append(
+            ReportingGap(
+                kind=GapKind.TRUNCATED_TEXT,
+                description=(
+                    "Se alcanzó el límite configurable de "
+                    f"{max_claims} claims; el resto del artículo no se evaluó."
+                ),
+            )
         )
-        claim = _validate_structured_fields(claim, paper, gaps)
-        claims.append(claim)
 
     if not claims and gaps is not None and not gaps:
         gaps.append(
