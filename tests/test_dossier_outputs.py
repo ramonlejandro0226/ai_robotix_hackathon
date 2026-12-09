@@ -100,6 +100,40 @@ def test_cannot_be_assessed_confidence_is_null_and_rendered_as_na(
     assert "- Confidence: n/a" in paths["markdown"].read_text(encoding="utf-8")
 
 
+def test_dossier_preserves_structured_numeric_provenance(tmp_path: Path) -> None:
+    paper = _paper(
+        tmp_path,
+        "paper_numeric",
+        source_text="Results: The value was 0.581.",
+        claim_text="The value was 0.581.",
+        status="verified",
+        quote="The value was 0.581.",
+    )
+    claim = paper.claims[0]
+    claim.reported_values = [
+        {"value": 0.581, "row": "Sex", "column": "c_statistic_with_score"}
+    ]
+    claim.data_file = "data/table_3.csv"
+    claim.row = "Sex"
+    claim.column = "c_statistic_with_score"
+
+    paths = write_dossier(paper, tmp_path / "outputs")
+    dossier = json.loads(paths["json"].read_text(encoding="utf-8"))
+    verdict = dossier["verdicts"][0]
+
+    assert verdict["reported_values"] == [
+        {
+            "value": 0.581,
+            "row": "Sex",
+            "column": "c_statistic_with_score",
+            "label": None,
+        }
+    ]
+    assert verdict["data_file"] == "data/table_3.csv"
+    assert verdict["row"] == "Sex"
+    assert verdict["column"] == "c_statistic_with_score"
+
+
 def test_collection_summary_has_cited_conflicts_shared_data_and_gaps(
     tmp_path: Path,
 ) -> None:

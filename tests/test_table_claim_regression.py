@@ -151,6 +151,55 @@ def test_rounding_rule_and_missing_row_or_column(tmp_path: Path) -> None:
         assert any(g.kind is GapKind.MISSING_DATA for g in verdict.reporting_gaps)
 
 
+def test_multiple_reported_values_require_one_matching_row(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+    table_path = paper.data_files[0]
+    table_path.write_text(
+        "model,c_statistic_without_score,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.534,0.581,0.01\n"
+        "Age,0.612,0.619,0.02\n",
+        encoding="utf-8",
+    )
+    matching = Claim(
+        claim_id="C-01",
+        text="C statistic was 0.534 without and 0.581 with score, P = 0.01.",
+        page=1,
+        table="3",
+        data_file="data/table_3_model_discrimination.csv",
+    )
+    matching.reported_values = [
+        {"value": 0.534, "column": "c_statistic_without_score"},
+        {"value": 0.581, "column": "c_statistic_with_score"},
+        {"value": 0.01, "column": "p_value_for_difference"},
+    ]
+
+    verdict = verify_data_against_claims(paper, [matching])[0]
+
+    assert verdict.status == "verified"
+    assert "[synthetic | data/table_3_model_discrimination.csv:" in verdict.notes
+
+    partial = Claim(
+        claim_id="C-02",
+        text="C statistic was 0.534 without and 0.59 with score, P = 0.01.",
+        page=1,
+        table="3",
+        data_file="data/table_3_model_discrimination.csv",
+    )
+    partial.reported_values = [
+        {"value": 0.534, "column": "c_statistic_without_score"},
+        {"value": 0.59, "column": "c_statistic_with_score"},
+        {"value": 0.01, "column": "p_value_for_difference"},
+    ]
+
+    partial_verdict = verify_data_against_claims(paper, [partial])[0]
+    assert partial_verdict.status == "inconclusive"
+    assert any(
+        gap.kind is GapKind.CONTRADICTORY_SOURCES
+        and "2 de 3" in gap.description
+        for gap in partial_verdict.reporting_gaps
+    )
+
+
 def test_numeric_content_match_does_not_use_substrings(tmp_path: Path) -> None:
     paper_dir = tmp_path / "paper"
     paper_dir.mkdir()

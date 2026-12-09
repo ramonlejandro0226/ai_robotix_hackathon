@@ -142,7 +142,12 @@ def _validate_structured_fields(
                     )
                 )
 
-    if claim.column or claim.row:
+    nested_locations = [
+        item
+        for item in claim.reported_values
+        if item.get("column") is not None or item.get("row") is not None
+    ]
+    if claim.column or claim.row or nested_locations:
         resolved_path = None
         if claim.data_file:
             for path in paper.data_files:
@@ -187,6 +192,35 @@ def _validate_structured_fields(
                             description="datos no localizables: la fila indicada no existe.",
                         )
                     )
+            for item in claim.reported_values:
+                if item.get("column") is not None and str(item["column"]) not in columns:
+                    item["column"] = None
+                    if gaps is not None:
+                        gaps.append(
+                            ReportingGap(
+                                kind=GapKind.MISSING_DATA,
+                                description=(
+                                    "datos no localizables: una columna reportada "
+                                    "no existe."
+                                ),
+                            )
+                        )
+                if item.get("row") is not None and str(item["row"]) not in row_values:
+                    item["row"] = None
+                    if gaps is not None:
+                        gaps.append(
+                            ReportingGap(
+                                kind=GapKind.MISSING_DATA,
+                                description=(
+                                    "datos no localizables: una fila reportada "
+                                    "no existe."
+                                ),
+                            )
+                        )
+        else:
+            for item in claim.reported_values:
+                item["row"] = None
+                item["column"] = None
     return claim
 
 
@@ -302,6 +336,10 @@ def extract_claims(
             figure=normalize_table_figure_id(extracted.figure),
             table=normalize_table_figure_id(extracted.table),
             reported_value=extracted.reported_value,
+            reported_values=[
+                value.model_dump(exclude_none=True)
+                for value in extracted.reported_values
+            ],
             unit=extracted.unit,
             source_location=extracted.source_location,
             data_file=extracted.data_file,
@@ -400,6 +438,10 @@ def build_claims_from_manual(
             figure=normalize_table_figure_id(extracted.figure),
             table=normalize_table_figure_id(extracted.table),
             reported_value=extracted.reported_value,
+            reported_values=[
+                value.model_dump(exclude_none=True)
+                for value in extracted.reported_values
+            ],
             unit=extracted.unit,
             source_location=extracted.source_location,
             data_file=extracted.data_file,

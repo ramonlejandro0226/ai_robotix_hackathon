@@ -249,6 +249,195 @@ def _decimal_places(value: Any) -> int:
     return len(text.rsplit(".", 1)[1])
 
 
+def _reported_matches(actual: Any, reported: Any) -> bool:
+    try:
+        places = _decimal_places(reported)
+        return round(float(actual), places) == round(float(reported), places)
+    except (TypeError, ValueError):
+        return str(actual).strip() == str(reported).strip()
+
+
+def _multi_value_row_matches(
+    df: pd.DataFrame,
+    expected_values: List[Dict[str, Any]],
+) -> List[Tuple[int, str, int, Dict[str, float]]]:
+    """Find rows matching all or some declared values without guessing labels."""
+    matches: List[Tuple[int, str, int, Dict[str, float]]] = []
+    if not expected_values or df.empty or not len(df.columns):
+        return matches
+
+    requested_rows = {
+        str(item["row"]).strip().casefold()
+        for item in expected_values
+        if item.get("row") is not None
+    }
+    if len(requested_rows) > 1:
+        return matches
+
+    for row_index, row in df.iterrows():
+        row_label = str(row.iloc[0]).strip()
+        if requested_rows and row_label.casefold() not in requested_rows:
+            continue
+        matched: Dict[str, float] = {}
+        for value_index, item in enumerate(expected_values, start=1):
+            reported = item.get("value")
+            requested_column = item.get("column")
+            columns = [
+                column
+                for column in df.columns
+                if requested_column is None
+                or str(column).strip().casefold()
+                == str(requested_column).strip().casefold()
+            ]
+            found_value = None
+            for column in columns:
+                try:
+                    actual = float(row[column])
+                except (TypeError, ValueError):
+                    continue
+                if _reported_matches(actual, reported):
+                    found_value = actual
+                    break
+            if found_value is not None:
+                matched[f"value_{value_index}"] = found_value
+        row_text = ",".join(str(item) for item in row.tolist())
+        matches.append((int(row_index), row_label, len(matched), matched))
+    return matches
+
+
+def _assess_multiple_reported_values(
+    claim: Claim,
+    resolved_files: List[Tuple[str, Any]],
+    paper_id: str,
+    paper_citation: str,
+) -> Optional[Verdict]:
+    """Assess a multi-number claim only when one source row resolves it."""
+    candidates: List[
+        Tuple[str, int, str, int, Dict[str, float], str]
+    ] = []
+    for name, result in resolved_files:
+        df = result.df
+        if df is None:
+            continue
+        for row_index, row_label, count, matched in _multi_value_row_matches(
+            df, claim.reported_values
+        ):
+            line_number = row_index + 2
+            data_citation = make_paper_citation(
+                paper_id, file=name, line_number=line_number
+            )
+            candidates.append(
+                (
+                    name,
+                    row_index,
+                    row_label,
+                    count,
+                    matched,
+                    data_citation,
+                )
+            )
+    if not candidates:
+        return None
+
+    best_count = max(item[3] for item in candidates)
+    best = [item for item in candidates if item[3] == best_count]
+    total = len(claim.reported_values)
+    if best_count == total and len(best) == 1:
+        name, _row_index, row_label, _count, matched, data_citation = best[0]
+        reported = {
+            f"value_{index}": item["value"]
+            for index, item in enumerate(claim.reported_values, start=1)
+        }
+        precision_matched = {
+            key: round(
+                value,
+                _decimal_places(claim.reported_values[int(key.split("_")[1]) - 1]["value"]),
+            )
+            for key, value in matched.items()
+        }
+        comparison = compare_reported_vs_recomputed(
+            claim_id=claim.claim_id,
+            claim=claim.text,
+            reported=reported,
+            recomputed=precision_matched,
+            citations={"text": paper_citation, "code": data_citation},
+        )
+        if comparison.status is VerdictStatus.VERIFIED:
+            return Verdict(
+                status="verified",
+                confidence=0.7,
+                evidence=Evidence(
+                    source=paper_citation,
+                    text=claim.text[:5000],
+                    location=row_label,
+                ),
+                citation=paper_citation,
+                notes=(
+                    f"All {total} reported values match the same data row "
+                    f"{row_label!r}; {paper_citation} | {data_citation}"
+                ),
+                claim_id=claim.claim_id,
+                channel="data",
+            )
+
+    if best_count > 0 and len(best) == 1 and best_count < total:
+        name, _row_index, row_label, _count, matched, data_citation = best[0]
+        unmatched = [
+            str(item.get("label") or item.get("column") or f"valor {index}")
+            for index, item in enumerate(claim.reported_values, start=1)
+            if f"value_{index}" not in matched
+        ]
+        description = (
+            f"Posible discrepancia: {best_count} de {total} valores coinciden "
+            f"en la fila {row_label}; {', '.join(unmatched)} no aparece en esa fila. "
+            f"{paper_citation} {data_citation}"
+        )
+        gap = ReportingGap(
+            kind=GapKind.CONTRADICTORY_SOURCES,
+            description=description[:500],
+            citation=paper_citation or None,
+        )
+        return Verdict(
+            status="inconclusive",
+            confidence=0.0,
+            evidence=Evidence(
+                source=paper_citation,
+                text=description,
+                location=name,
+            ),
+            citation=paper_citation,
+            notes=description,
+            claim_id=claim.claim_id,
+            channel="data",
+            reporting_gaps=[gap],
+        )
+
+    source_name, _row_index, row_label, _count, _matched, data_citation = best[0]
+    if best_count == 0:
+        reason = "datos no localizables: ningún valor reportado coincide en una fila."
+    else:
+        reason = "datos no localizables: varias filas coinciden y la ubicación es ambigua."
+    gap = ReportingGap(
+        kind=GapKind.MISSING_DATA,
+        description=f"{reason} {paper_citation} {data_citation}"[:500],
+        citation=paper_citation or None,
+    )
+    return Verdict(
+        status="inconclusive",
+        confidence=0.0,
+        evidence=Evidence(
+            source=paper_citation,
+            text=reason,
+            location=source_name,
+        ),
+        citation=paper_citation,
+        notes=f"{reason} fila candidata: {row_label}.",
+        claim_id=claim.claim_id,
+        channel="data",
+        reporting_gaps=[gap],
+    )
+
+
 def _locate_reported_value(
     claim: Claim,
     df: pd.DataFrame,
@@ -719,6 +908,12 @@ def _assess_claim_against_data(
             reported["reported_value"] = float(claim.reported_value)
         except (TypeError, ValueError):
             pass
+    if claim.reported_values:
+        for index, item in enumerate(claim.reported_values, start=1):
+            try:
+                reported[f"value_{index}"] = float(item["value"])
+            except (KeyError, TypeError, ValueError):
+                continue
     if not reported:
         reported = _extract_reported_values(claim.text)
 
@@ -785,6 +980,13 @@ def _assess_claim_against_data(
             channel="data",
             reporting_gaps=gaps,
         )
+
+    if claim.reported_values:
+        multiple_verdict = _assess_multiple_reported_values(
+            claim, resolved_files, paper_id, citation
+        )
+        if multiple_verdict is not None:
+            return multiple_verdict
 
     matches: List[Tuple[str, float, int, str]] = []
     for name, result in resolved_files:

@@ -158,6 +158,17 @@ class DataCodeStatus(str, Enum):
     CANNOT_BE_ASSESSED = "cannot_be_assessed"
 
 
+class ReportedValue(BaseModel):
+    """One concrete value stated by a claim and its optional table location."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    value: float | int | str
+    row: str | int | None = None
+    column: str | None = None
+    label: str | None = None
+
+
 class ExtractedClaim(BaseModel):
     """Structured, optional numeric provenance for an extracted claim."""
 
@@ -170,6 +181,7 @@ class ExtractedClaim(BaseModel):
     figure: str | None = None
     table: str | None = None
     reported_value: float | int | str | None = None
+    reported_values: list[ReportedValue] = Field(default_factory=list)
     unit: str | None = None
     source_location: str | None = None
     data_file: str | None = None
@@ -246,6 +258,10 @@ class ClaimVerdict(BaseModel):
     status: VerdictStatus
     evidence: list[Evidence] = Field(default_factory=list)
     reporting_gaps: list[ReportingGap] = Field(default_factory=list)
+    reported_values: list[ReportedValue] = Field(default_factory=list)
+    data_file: str | None = None
+    row: str | int | None = None
+    column: str | None = None
     confidence: float | None = Field(
         default=1.0, ge=0.0, le=1.0, allow_inf_nan=False
     )

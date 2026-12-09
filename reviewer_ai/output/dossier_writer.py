@@ -185,6 +185,10 @@ def _to_contract_verdict(
         status=status,
         evidence=evidence,
         reporting_gaps=gaps,
+        reported_values=claim.reported_values,
+        data_file=claim.data_file,
+        row=claim.row,
+        column=claim.column,
         confidence=(
             verdict.confidence
             if status in {VerdictStatus.VERIFIED, VerdictStatus.FAILED}

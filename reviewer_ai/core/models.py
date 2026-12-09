@@ -44,6 +44,7 @@ class Claim:
     data_file: Optional[str] = None
     row: Optional[Any] = None
     column: Optional[str] = None
+    reported_values: List[Dict[str, Any]] = field(default_factory=list)
     # Normalised citation string for tracing
     citation: str = ""  # filled later: "[paper_id | pág. X, sección Y, Figura/Tabla Z]"
 

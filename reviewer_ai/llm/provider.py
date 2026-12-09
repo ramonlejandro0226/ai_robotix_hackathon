@@ -611,7 +611,11 @@ Para cada afirmación, indica:
    "Tabla 3", "Figure 1B" ni "Fig. 1B".
 5. Si es numérica, indica "reported_value", "unit", "source_location"
    (página/sección/tabla/figura), "data_file" candidato y "row"/"column"
-   cuando apliquen. Deja "data_file" vacío si no puedes resolverlo.
+   cuando apliquen. Si el claim compara varios números, incluye cada uno en
+   "reported_values" como {"value": número, "row": etiqueta o null,
+   "column": cabecera o null, "label": descripción o null}. Mantén
+   "reported_value" para compatibilidad. Deja "data_file" vacío si no puedes
+   resolverlo.
 
 Formato de salida JSON por línea (JSONL), una entrada por claim:
 {
@@ -622,6 +626,9 @@ Formato de salida JSON por línea (JSONL), una entrada por claim:
   "figure": "1B" | null,
   "table": "3" | null,
   "reported_value": 15.0 | "15" | null,
+  "reported_values": [
+    {"value": 15.0, "row": "overall", "column": "estimate", "label": "overall"}
+  ],
   "unit": "percent" | null,
   "source_location": "Table 2" | "Figure 1A" | null,
   "data_file": "data/table_2.csv" | null,
