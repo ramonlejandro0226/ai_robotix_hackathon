@@ -51,7 +51,10 @@ def test_chat_uses_ollama_default_endpoint(monkeypatch) -> None:
 
     assert result == "answer"
     factory.assert_called_once_with(
-        base_url="http://localhost:11434/v1", api_key="ollama"
+        base_url="http://localhost:11434/v1",
+        api_key="ollama",
+        timeout=60.0,
+        max_retries=0,
     )
     client.chat.completions.create.assert_called_once_with(
         model="qwen2.5:7b",
@@ -79,7 +82,10 @@ def test_chat_honours_configured_base_url_and_key(monkeypatch) -> None:
         )
 
     factory.assert_called_once_with(
-        base_url="https://api.groq.com/openai/v1", api_key="gsk_test"
+        base_url="https://api.groq.com/openai/v1",
+        api_key="gsk_test",
+        timeout=60.0,
+        max_retries=0,
     )
 
 
@@ -121,7 +127,10 @@ def test_embedding_uses_configured_endpoint_when_model_is_set(monkeypatch) -> No
 
     assert vector == [0.1, 0.2, 0.3]
     factory.assert_called_once_with(
-        base_url="http://localhost:11434/v1", api_key="ollama"
+        base_url="http://localhost:11434/v1",
+        api_key="ollama",
+        timeout=60.0,
+        max_retries=0,
     )
     client.embeddings.create.assert_called_once_with(
         model="nomic-embed-text", input="hello"
