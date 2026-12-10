@@ -161,6 +161,36 @@ def _resolve_sheet_candidate(
     return []
 
 
+def _claim_table_figure_tokens(claim: Claim) -> set[str]:
+    """Create bounded filename patterns from normalized table/figure labels."""
+    identifiers: list[tuple[str, object]] = []
+    if claim.table:
+        identifiers.append(("table", claim.table))
+    if claim.figure:
+        identifiers.append(("figure", claim.figure))
+
+    for location in (claim.source_location or "",):
+        for match in re.finditer(
+            r"(?i)\b(table|tabla|figure|figura|fig\.?)\s*"
+            r"([A-Za-z]?[0-9]+[A-Za-z0-9]*)\b",
+            location,
+        ):
+            kind = match.group(1).casefold()
+            identifiers.append(
+                ("figure" if kind in {"figure", "figura", "fig."} else "table", match.group(2))
+            )
+
+    tokens: set[str] = set()
+    for kind, raw_identifier in identifiers:
+        identifier = normalize_table_figure_id(raw_identifier)
+        if not identifier:
+            continue
+        tokens.add(
+            rf"(?<![a-z0-9]){kind}_?{re.escape(identifier.casefold())}(?![a-z0-9])"
+        )
+    return tokens
+
+
 def _resolve_claim_data_file(
     claim: Claim,
     data_files: Dict[str, Any],
@@ -178,23 +208,11 @@ def _resolve_claim_data_file(
         if len(candidates) > 1:
             return []
 
-    hints = " ".join(
-        str(value).lower()
-        for value in (
-            claim.source_location,
-            claim.table,
-            claim.figure,
-            claim.data_file,
-        )
-        if value
-    )
+    identifier_patterns = _claim_table_figure_tokens(claim)
     hint_matches: Dict[str, Any] = {}
     for name, result in sorted(data_files.items()):
-        basename = name.lower()
-        if hints and any(
-            token in basename
-            for token in re.findall(r"(?:table|figure)\s*[0-9a-z]+", hints)
-        ):
+        basename = name.casefold()
+        if any(re.search(pattern, basename) for pattern in identifier_patterns):
             hint_matches[name] = result
     if len(hint_matches) == 1:
         name, result = next(iter(hint_matches.items()))

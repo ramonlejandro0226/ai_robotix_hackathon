@@ -246,6 +246,129 @@ def test_multisheet_xlsx_is_ambiguous_without_sheet_hint(tmp_path: Path) -> None
     ) == []
 
 
+def test_table_identifier_resolves_meigs_file_without_data_file(
+    tmp_path: Path,
+) -> None:
+    paper = _paper(tmp_path)
+    target_file = paper.data_files[0]
+    target_file.write_text(
+        "model,c_statistic_without_score,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.534,0.581,0.01\n",
+        encoding="utf-8",
+    )
+    distractor = target_file.with_name("table_30_controls.csv")
+    distractor.write_text("model,value\nControls,30\n", encoding="utf-8")
+    paper.data_files.append(distractor)
+    claim = Claim(
+        claim_id="C-01",
+        text="Discrimination statistics differ by model.",
+        page=1,
+        table="3",
+        reported_values=[
+            {
+                "value": 0.534,
+                "row": "Sex",
+                "column": "c_statistic_without_score",
+            },
+            {
+                "value": 0.581,
+                "row": "Sex",
+                "column": "c_statistic_with_score",
+            },
+            {
+                "value": 0.01,
+                "row": "Sex",
+                "column": "p_value_for_difference",
+            },
+        ],
+    )
+    resolved = _resolve_claim_data_file(
+        claim,
+        {
+            "data/table_3_model_discrimination.csv": SimpleNamespace(
+                df=pd.read_csv(target_file, dtype=str)
+            ),
+            "data/table_30_controls.csv": SimpleNamespace(
+                df=pd.read_csv(distractor, dtype=str)
+            ),
+        },
+    )
+
+    assert len(resolved) == 1
+    assert resolved[0][0] == "data/table_3_model_discrimination.csv"
+    verdict = verify_data_against_claims(paper, [claim])[0]
+    assert verdict.status == "verified"
+    assert verdict.evidence.location == "Sex"
+    assert "[synthetic | data/table_3_model_discrimination.csv:" in verdict.notes
+
+
+def test_table_number_uses_boundaries_and_figure_id_matches_filename(
+    tmp_path: Path,
+) -> None:
+    table3 = SimpleNamespace(df=pd.DataFrame({"value": [3]}))
+    table30 = SimpleNamespace(df=pd.DataFrame({"value": [30]}))
+    figure_1b = SimpleNamespace(df=pd.DataFrame({"value": [1]}))
+    claim3 = Claim(
+        claim_id="C-01", text="table result", page=1, table="3"
+    )
+    claim_figure = Claim(
+        claim_id="C-02", text="figure result", page=1, figure="1B"
+    )
+
+    resolved_table = _resolve_claim_data_file(
+        claim3,
+        {
+            "data/table_30_controls.csv": table30,
+            "data/table_3_model.csv": table3,
+        },
+    )
+    resolved_figure = _resolve_claim_data_file(
+        claim_figure,
+        {
+            "data/figure_1b_counts.csv": figure_1b,
+            "data/table_3_model.csv": table3,
+        },
+    )
+
+    assert resolved_table == [("data/table_3_model.csv", table3)]
+    assert resolved_figure == [("data/figure_1b_counts.csv", figure_1b)]
+
+
+def test_multiple_files_matching_table_identifier_are_ambiguous() -> None:
+    claim = Claim(claim_id="C-01", text="table", page=1, table="3")
+    files = {
+        "data/table_3_main.csv": SimpleNamespace(
+            df=pd.DataFrame({"value": [1]})
+        ),
+        "data/table_3_supplement.csv": SimpleNamespace(
+            df=pd.DataFrame({"value": [2]})
+        ),
+    }
+
+    assert _resolve_claim_data_file(claim, files) == []
+
+
+def test_source_location_table_label_resolves_normalized_filename() -> None:
+    target = SimpleNamespace(df=pd.DataFrame({"value": [1]}))
+    distractor = SimpleNamespace(df=pd.DataFrame({"value": [30]}))
+    claim = Claim(
+        claim_id="C-01",
+        text="A result",
+        page=1,
+        source_location="Results, Table 3",
+    )
+
+    resolved = _resolve_claim_data_file(
+        claim,
+        {
+            "data/table_30_controls.csv": distractor,
+            "data/table3_model.csv": target,
+        },
+    )
+
+    assert resolved == [("data/table3_model.csv", target)]
+
+
 def test_extract_documented_correction_targets_handles_pasted_text() -> None:
     meigs = (
         "InTable2, publishedPValueshouldread4.6×10−5. "
