@@ -280,12 +280,63 @@ def _decimal_places(value: Any) -> int:
     return len(text.rsplit(".", 1)[1])
 
 
+def _has_sufficient_reported_precision(value: Any) -> bool:
+    text = str(value).strip().lower()
+    mantissa = text.split("e", 1)[0].lstrip("+-")
+    if "e" not in text and _decimal_places(value) >= 2:
+        return True
+    digits = mantissa.replace(".", "")
+    digits = digits.lstrip("0")
+    if "." not in mantissa:
+        digits = digits.rstrip("0")
+    return len(digits) >= 2
+
+
+def _rounding_matches(actual: Any, reported: Any) -> bool:
+    places = _decimal_places(reported)
+    return round(float(actual), places) == round(float(reported), places)
+
+
 def _reported_matches(actual: Any, reported: Any) -> bool:
     try:
-        places = _decimal_places(reported)
-        return round(float(actual), places) == round(float(reported), places)
+        actual_value = float(actual)
+        reported_value = float(reported)
+        return actual_value == reported_value or (
+            _has_sufficient_reported_precision(reported)
+            and _rounding_matches(actual_value, reported_value)
+        )
     except (TypeError, ValueError):
         return str(actual).strip() == str(reported).strip()
+
+
+def _has_imprecise_rounding_match(
+    claim: Claim,
+    resolved_files: List[Tuple[str, Any]],
+) -> bool:
+    reported_values = [item.get("value") for item in claim.reported_values]
+    if not reported_values and claim.reported_value is not None:
+        reported_values.append(claim.reported_value)
+    for reported in reported_values:
+        if reported is None or _has_sufficient_reported_precision(reported):
+            continue
+        try:
+            target = float(reported)
+        except (TypeError, ValueError):
+            continue
+        for _name, result in resolved_files:
+            sheets = getattr(result, "sheets", None)
+            frames = list(sheets.values()) if sheets else [getattr(result, "df", None)]
+            for df in frames:
+                if df is None:
+                    continue
+                for cell in df.to_numpy().ravel():
+                    try:
+                        actual = float(cell)
+                        if actual != target and _rounding_matches(actual, target):
+                            return True
+                    except (TypeError, ValueError):
+                        continue
+    return False
 
 
 def _multi_value_row_matches(
@@ -1007,6 +1058,26 @@ def _assess_claim_against_data(
             citation=citation,
             notes="Data check cannot be assessed: reported value(s) could not "
             "be recomputed from the available data files.",
+            claim_id=claim.claim_id,
+            channel="data",
+            reporting_gaps=gaps,
+        )
+
+    if _has_imprecise_rounding_match(claim, resolved_files):
+        reason = "valores demasiado imprecisos para verificar: la precisión reportada solo coincide tras redondeo."
+        gaps.append(
+            ReportingGap(kind=GapKind.MISSING_DATA, description=reason)
+        )
+        return Verdict(
+            status="inconclusive",
+            confidence=0.5,
+            evidence=Evidence(
+                source=citation,
+                text="Data check cannot be assessed: " + reason,
+                location="",
+            ),
+            citation=citation,
+            notes="Data check cannot be assessed: " + reason,
             claim_id=claim.claim_id,
             channel="data",
             reporting_gaps=gaps,

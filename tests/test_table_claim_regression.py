@@ -151,6 +151,51 @@ def test_rounding_rule_and_missing_row_or_column(tmp_path: Path) -> None:
         assert any(g.kind is GapKind.MISSING_DATA for g in verdict.reporting_gaps)
 
 
+def test_imprecise_values_do_not_verify_by_rounding(tmp_path: Path) -> None:
+    paper = _paper(tmp_path)
+    paper.data_files[0].write_text(
+        "model,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.652,0.01\n",
+        encoding="utf-8",
+    )
+    singular = Claim(
+        claim_id="C-01",
+        text="The c statistic is 0.7.",
+        page=1,
+        table="3",
+        reported_value=0.7,
+        data_file="data/table_3_model_discrimination.csv",
+        row="Sex",
+        column="c_statistic_with_score",
+    )
+    multiple = Claim(
+        claim_id="C-02",
+        text="The c statistic is 0.7.",
+        page=1,
+        table="3",
+        data_file="data/table_3_model_discrimination.csv",
+    )
+    multiple.reported_values = [
+        {"value": 0.7, "row": "Sex", "column": "c_statistic_with_score"}
+    ]
+
+    verdicts = verify_data_against_claims(paper, [singular, multiple])
+
+    assert all(verdict.status == "inconclusive" for verdict in verdicts)
+    assert all(
+        "valores demasiado imprecisos para verificar" in verdict.notes
+        for verdict in verdicts
+    )
+
+    paper.data_files[0].write_text(
+        "model,c_statistic_with_score,p_value_for_difference\n"
+        "Sex,0.7,0.01\n",
+        encoding="utf-8",
+    )
+    exact = verify_data_against_claims(paper, [singular])[0]
+    assert exact.status == "verified"
+
+
 def test_multiple_reported_values_require_one_matching_row(tmp_path: Path) -> None:
     paper = _paper(tmp_path)
     table_path = paper.data_files[0]
