@@ -1,5 +1,8 @@
 # AI Scientific Paper Reviewer
 
+Este README es el documento principal del proyecto; `AGENTS.md` y
+`PLAN_SUMMARY.md` son notas internas de desarrollo.
+
 Revisor de colecciones de artículos científicos asistido por LLM. Extrae las
 afirmaciones verificables de cada paper, las contrasta con el texto y con los
 datos/código disponibles, y genera **dossiers trazables** (Markdown + JSON) y un
@@ -13,9 +16,10 @@ sistema nunca inventa citas, valores ni evidencia.
 
 ## Características
 
-- **Trazabilidad obligatoria**: toda afirmación y veredicto lleva una cita en
+- **Trazabilidad**: la evidencia que respalda los veredictos lleva una cita en
   formato `[paper_id | pág. X, sección Y, Figura/Tabla Z]` o
-  `[paper_id | archivo:línea]`.
+  `[paper_id | archivo:línea]`. Una brecha general puede no llevar cita si no
+  existe una fuente que la respalde.
 - **Extracción tolerante**: acepta JSONL, arrays JSON y bloques de código
   cercados devueltos por el LLM (`parse_llm_json`); nunca lanza por una
   respuesta mal formada.
@@ -48,11 +52,33 @@ sistema nunca inventa citas, valores ni evidencia.
 
 ## Instalación
 
-Requisitos: Python 3.10+ (el entorno de referencia usa 3.15.2).
+Requisitos: Python 3.10+ (suite verificada con Python 3.15.2).
+**[VERIFICAR: ejecutar también la suite con Python 3.12; esa versión no está
+instalada en el entorno local disponible.]**
 
 ```powershell
+# Windows (PowerShell)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 ```
+
+```bash
+# Linux/macOS
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+```
+
+En Linux/macOS sustituye `.\.venv\Scripts\python.exe` por
+`./.venv/bin/python` y las barras invertidas por barras normales en los
+comandos de ejemplo.
+
+[`requirements.lock.txt`](./requirements.lock.txt) contiene las **versiones
+exactas de referencia**, generadas con `pip freeze` en el entorno virtual local.
+Para instalar ese conjunto de referencia, usa
+`python -m pip install -r requirements.lock.txt`; para una instalación
+compatible con otros entornos, usa `requirements.txt`.
 
 Dependencias principales: `pymupdf`, `pdfplumber`, `pandas`, `openpyxl`,
 `nbformat`, `pydantic`, `openai`, `anthropic`, `google-genai`, `pytest`.
@@ -189,11 +215,12 @@ outputs/
 └── logs/                  # Logs JSONL (si están habilitados)
 ```
 
-Cada dossier incluye: resumen extractivo, claims numerados con su cita, estado
-por claim (`Verified`, `Contradicted`, `Cannot be assessed`), evidencia literal,
-brechas de reporte separadas de problemas documentados, preguntas para autores y
-una recomendación determinista con su confianza. La confianza de claims no
-evaluables se muestra como `n/a` (JSON `null`).
+Cada dossier incluye: resumen extractivo, claims numerados con su cita de
+origen cuando se conoce, estado por claim (`Verified`, `Contradicted`,
+`Cannot be assessed`), evidencia literal, brechas de reporte separadas de
+problemas documentados, preguntas para autores y una recomendación determinista
+con su confianza. La confianza de claims no evaluables se muestra como `n/a`
+(JSON `null`).
 
 ---
 
@@ -232,6 +259,112 @@ src/ai_reviewer/
 
 Fases del pipeline: ingestión → extracción de claims → verificación textual →
 verificación de datos/código → dossiers → resumen de colección.
+
+## Cómo funciona
+
+1. **Lectura.** Por cada carpeta, el sistema extrae el texto del PDF por
+   página. `pdfplumber` intenta extraer también tablas y registra imágenes
+   detectadas; si falla, PyMuPDF sirve como fallback de texto. Los suplementos
+   PDF se leen por separado. Los CSV/XLSX se procesan como tablas (XLSX por
+   hoja) y se incorporan al inventario los archivos de código compatibles que
+   existan.
+2. **Claims.** En una revisión live, el LLM recibe el texto en tandas de páginas
+   completas, con presupuesto por defecto de unos 12 000 caracteres; una página
+   individual puede excederlo. Se priorizan páginas de Results/Tablas/Figuras,
+   se eliminan claims duplicados y se numeran globalmente, hasta 40 por paper.
+   La extracción pide ubicación, números reportados y, cuando se conozca,
+   procedencia de tabla, archivo, fila y columna.
+3. **Verificación textual.** Para cada claim se recuperan fragmentos relevantes
+   y el LLM propone un veredicto con cita. Solo se aceptan los veredictos
+   positivos o negativos si la cita apunta a una fuente conocida y la frase
+   aparece en ella tras normalizar ligaduras, espacios y guiones; una cita o
+   frase no verificable degrada el resultado textual a `Cannot be assessed`.
+   Las citas `archivo:línea` se validan estrictamente contra las fuentes
+   conocidas.
+4. **Verificación de datos (sin LLM).** Se resuelve el archivo por nombre,
+   número de tabla/figura o coincidencia de contenido; las ambigüedades no se
+   adivinan. Los valores se comparan dentro de una fila. Si todos coinciden, el
+   canal de datos puede producir `Verified`; si solo coincide una parte, queda
+   `Cannot be assessed` y se documenta una posible discrepancia con citas al
+   paper y al `archivo:línea`. Las coincidencias por redondeo requieren al
+   menos dos decimales o dos cifras significativas; una coincidencia numérica
+   exacta se admite aunque tenga menos precisión.
+5. **Figuras y código.** Las imágenes se detectan, pero no se interpretan
+   visualmente: una afirmación asociada a una figura se contrasta con texto
+   citable y con los datos disponibles, por ejemplo el CSV de la Figura 1B.
+   Los scripts se ejecutan en un sandbox con timeout. Las cinco carpetas de
+   práctica no contienen archivos `.py`, `.r` ni `.ipynb`; el sandbox está
+   cubierto por tests, pero comparar la salida de un script con el valor
+   reportado sigue pendiente.
+6. **Correcciones.** Las correcciones de tabla, figura u hoja detectadas en un
+   suplemento se registran como problema documentado y, si coinciden con la
+   ubicación del claim, este queda como `Cannot be assessed`, con cita a la
+   corrección cuando se puede resolver. Hay una ruta acotada que sustituye el
+   valor solo si identifica tabla/figura, valor anterior y valor nuevo, y el
+   valor anterior coincide con el claim (también comprueba la unidad de
+   porcentaje cuando está indicada); después contrasta el valor actualizado
+   con los datos disponibles. No se hacen sustituciones por inferencia.
+7. **Dossier y resumen.** Se escribe un dossier por paper (`.md` y `.json`) y
+   un resumen de colección; las estructuras se validan con Pydantic. Las
+   evidencias y problemas documentados citan fuentes cuando estas existen; las
+   brechas generales, como la ausencia de archivos de código, pueden no tener
+   cita porque no hay una fuente que las respalde.
+
+## Fallo documentado
+
+La instantánea de `e140029` incluye una primera revisión live de Meigs:
+contiene 9 claims, los 9 `Cannot be assessed`. Uno de ellos reporta `0.534`,
+`0.581` y `0.01`, aunque esos valores coinciden con la fila `Sex` de la Tabla 3
+en los datos del paper. Esa ejecución documentada tuvo estos problemas:
+
+1. El modelo citaba una página con una sección; el validador histórico esperaba
+   la forma canónica de página y rechazaba esa cita.
+2. La comparación literal de fragmentos no toleraba saltos de línea ni
+   guiones de final de línea del PDF.
+3. La extracción histórica enviaba solo las primeras páginas tras superar un
+   presupuesto de 24 000 caracteres, por lo que Resultados y tablas podían
+   quedar fuera.
+4. El verificador no podía localizar de forma conjunta varios números de un
+   claim en una misma fila de datos.
+
+Los cambios posteriores añadieron normalización de citas textuales, extracción
+por tandas y comparación de varios valores en una fila. Los commits relevantes
+son `3273031` (citas textuales normalizadas), `a446a02` (extracción por tandas),
+`d6911f1` (varios valores en una fila), `f23e088` (resolución por ID de
+tabla/figura), `a57c12b` (ranking de archivos por todos los valores) y
+`18fd160` (evita la coincidencia falsa de `0.7` con `0.652` por redondeo).
+Estos cambios están cubiertos por tests y por una demo offline con claims
+manuales. **No se ha repetido una revisión completa con LLM después de esos
+arreglos**; la demo manual no verifica extracción ni evidencia textual.
+
+## Detalles de ejecución
+
+- **Proveedor y modelos de una corrida live:** `LLM_PROVIDER=[COMPLETAR:
+  proveedor]`, `LLM_MODEL=[COMPLETAR: modelo]`,
+  `EMBEDDING_PROVIDER=[COMPLETAR: proveedor de embeddings]` y
+  `EMBEDDING_MODEL=[COMPLETAR: modelo de embeddings]`. No se consultó `.env`
+  para completar estos datos. Anthropic usa un embedding local; con
+  `openai_compatible`, un `EMBEDDING_MODEL` vacío activa el embedding local.
+  OpenAI y Google requieren un modelo de embeddings configurado.
+- **Versiones:** `requirements.lock.txt` fija las versiones del entorno local;
+  la suite actual se ejecutó con Python 3.15.2. La verificación con Python 3.12
+  queda pendiente como indica el marcador de Instalación.
+- **Servicios externos:** en modo live se contacta el proveedor de chat y, si
+  está configurado, el proveedor de embeddings. `--offline` no llama a esos
+  proveedores ni ejecuta código. Los embeddings locales tampoco usan red.
+- **Estimación para los 5 papers de práctica (calculada, no medida con un LLM):**
+  los cinco PDFs suman aproximadamente 289 656 caracteres y forman unas 33
+  tandas de extracción de 12 000 caracteres. Con prompts e inventario de datos,
+  se estiman ≈95 000 tokens de entrada para extracción. La verificación hace
+  una llamada de chat por claim: hasta 200 claims (40 por paper), unos 4 000
+  tokens cada una. El máximo estimado es ≈233 llamadas de chat y ≈895 000
+  tokens (menos de un millón). No incluye solicitudes de embeddings remotos ni
+  reintentos. A 3–10 segundos por llamada de chat secuencial, son ≈12–39
+  minutos, sin contar esperas por reintentos. **[COMPLETAR: sustituir por el
+  tiempo medido si se ejecuta una revisión live completa.]**
+- **Costo:** tokens facturables × precio del proveedor y modelo. Una capa
+  gratuita puede reducirlo a $0 mientras se respeten sus límites; la caché en
+  disco evita repetir solicitudes ya guardadas.
 
 ---
 
