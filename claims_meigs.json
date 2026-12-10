@@ -1,0 +1,19 @@
+{
+  "01_Meigs_2008_Type_2_Diabetes": [
+    {"claim_id": "C-01", "text": "The C statistic was 0.534 without the genotype score and 0.581 with the score (P = 0.01).",
+     "page": 1, "section": "Abstract", "table": "3", "data_file": "data/table_3_model_discrimination.csv",
+     "reported_values": [{"value": 0.534}, {"value": 0.581}, {"value": 0.01}]},
+    {"claim_id": "C-02", "text": "In a model adjusted for sex and self-reported family history of diabetes, the C statistic was 0.595 without the genotype score and 0.615 with the score (P = 0.11).",
+     "page": 1, "section": "Abstract", "table": "3", "data_file": "data/table_3_model_discrimination.csv",
+     "reported_values": [{"value": 0.595}, {"value": 0.615}, {"value": 0.11}]},
+    {"claim_id": "C-03", "text": "low (≤15, 41 cases of diabetes among 605 participants at risk)",
+     "page": 6, "section": "Results", "figure": "1B", "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+     "reported_values": [{"value": 41}, {"value": 605}]},
+    {"claim_id": "C-04", "text": "medium (16 to 20, 169 cases among 1562 at risk)",
+     "page": 6, "section": "Results", "figure": "1B", "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+     "reported_values": [{"value": 169}, {"value": 1562}]},
+    {"claim_id": "C-05", "text": "high (≥21, 45 cases among 267 at risk)",
+     "page": 6, "section": "Results", "figure": "1B", "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+     "reported_values": [{"value": 45}, {"value": 267}]}
+  ]
+}

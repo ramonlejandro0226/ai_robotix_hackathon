@@ -1,67 +1,59 @@
-# Ejemplos de salida
+# Demos reproducibles sin modelo
 
-Este directorio contiene una **instantánea** de los dossiers y resúmenes de
-colección que genera el pipeline. Sirven para inspeccionar el formato y el nivel
-de trazabilidad sin ejecutar el sistema ni configurar claves.
+Las snapshots de esta carpeta fueron generadas por el CLI; no se editaron
+dossiers a mano.
 
-## Contenido
+## `demo_manual`
 
-| Carpeta | Origen |
-|---------|--------|
-| `outputs/` | Revisión offline de los 5 papers de práctica (`--offline`). |
-| `outputs_offline/` | Segunda ejecución offline de los mismos 5 papers. |
-| `outputs_prueba/` | Ejecución **live** de un solo paper (01-Meigs) contra el endpoint configurado en `.env`. |
+Usa cinco claims **escritos a mano** con frases literales de Meigs, declarados
+en `claims_meigs.json`. Se ejecuta en modo offline: solo corre la verificación
+determinista de datos. No incluye extracción de claims por LLM ni verificación
+textual.
 
-Cada carpeta conserva la estructura real del pipeline:
-
-```
-<source>/
-├── dossiers/
-│   ├── <paper_id>.md
-│   └── <paper_id>.json
-└── summary/
-    ├── collection_summary.md
-    └── collection_summary.json
-```
-
-En modo offline no se extraen claims: los dossiers muestran
-`Cannot be assessed`, 0 claims y las brechas correspondientes. Es el resultado
-esperado, no un fallo.
-
-## Cómo regenerar los ejemplos
-
-Desde la raíz del repositorio:
+Desde la raíz del repo:
 
 ```powershell
-# 1. Generar salidas (offline no requiere claves)
-.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review AI_Robotix_Hackathon_Papers --output outputs --offline
-
-# 2. Copiar dossiers y resúmenes a examples/
-.\.venv\Scripts\python.exe examples\scripts\export_examples.py
+.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review AI_Robotix_Hackathon_Papers --output outputs_demo --offline --claims-file claims_meigs.json
 ```
 
-El exportador:
+Los dossiers y el resumen están en
+`examples/demo_manual/outputs_demo/dossiers/` y
+`examples/demo_manual/outputs_demo/summary/`.
+En la ejecución generada, los cinco claims de Meigs quedaron `Verified` por el
+canal determinista de datos; esto no constituye verificación textual.
 
-- Descubre todos los directorios `outputs*` de nivel superior.
-- Copia únicamente `dossiers/*` y `summary/*` con extensión `.md` o `.json`.
-- Nunca copia `.env`, logs ni la caché `.llm_cache/`.
-- Acepta `--source <dir>` (repetible) y `--dest <dir>` para controlar el origen
-  y el destino.
+## `demo_alterado`
 
-## Ejemplo live (paper 01)
+Es un ejemplo **sintético**: cambia intencionalmente `0.581` a `0.612` en la
+fila `Sex` de una copia temporal del CSV. Los datos originales no se modifican.
+El dossier deja C-01 como `Cannot be assessed`, documenta que solo dos de los
+tres valores coinciden y deriva `Major revision`.
 
-La corrida live usa el proveedor/modelo configurados en `.env` y la caché en
-disco activada por defecto. Resultado de la última ejecución (2026-12-08),
-contra el endpoint local `openai_compatible` (Ollama):
+Desde la raíz del repo, prepara la copia temporal y modifica solo esa fila:
 
-- 9 claims extraídas del paper.
-- 9 veredictos `Cannot be assessed`, 0 `Verified` y 0 `Contradicted`.
-- Citas de página reales (páginas 1–3) y brechas que explican por qué el canal
-  textual/datos no pudo confirmar cada claim.
+```powershell
+$tempRoot = Join-Path $env:TEMP 'demo_alterado'
+$paperId = '01_Meigs_2008_Type_2_Diabetes'
+$paperCopy = Join-Path $tempRoot $paperId
+New-Item -ItemType Directory -Path $tempRoot | Out-Null
+Copy-Item -Recurse -LiteralPath (Join-Path 'AI_Robotix_Hackathon_Papers' $paperId) -Destination $paperCopy
+$csvPath = Join-Path $paperCopy 'data\table_3_model_discrimination.csv'
+$csvText = Get-Content -LiteralPath $csvPath -Raw
+$original = 'Sex,0.534,0.502,0.565,0.581,0.546,0.617,0.01'
+$altered = 'Sex,0.534,0.502,0.565,0.612,0.546,0.617,0.01'
+if (-not $csvText.Contains($original)) { throw 'Expected Sex row was not found.' }
+[IO.File]::WriteAllText($csvPath, $csvText.Replace($original, $altered), (New-Object System.Text.UTF8Encoding($false)))
+```
 
-No es un fallo: el modelo local no aportó evidencia literal ni procedencia
-numérica suficiente, así que el sistema no inventó veredictos. El resultado
-depende del modelo configurado; consulta
-`outputs_prueba/dossiers/01_Meigs_2008_Type_2_Diabetes.md` y su JSON para ver el
-detalle exacto.
+Ejecuta la revisión offline y elimina la copia temporal al terminar:
 
+```powershell
+.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review $tempRoot --output outputs_demo_alterado --offline --claims-file claims_meigs.json
+Remove-Item -LiteralPath $tempRoot -Recurse
+```
+
+Los resultados guardados están en
+`examples/demo_alterado/outputs_demo_alterado/`. Esto ilustra una discrepancia
+en datos modificados a propósito; **no** demuestra la extracción por LLM ni la
+verificación textual. La corrida real con LLM no se incluye porque no fue
+auditada de punta a punta.

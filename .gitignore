@@ -13,6 +13,8 @@ venv/
 outputs/
 outputs_offline/
 outputs_prueba/
+/outputs_demo/
+/outputs_demo_alterado/
 una_prueba/
 
 # ...but keep the snapshots committed under examples/

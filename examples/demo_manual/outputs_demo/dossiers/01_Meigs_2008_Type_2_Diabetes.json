@@ -1,0 +1,253 @@
+{
+  "paper_id": "01_Meigs_2008_Type_2_Diabetes",
+  "summary": "The C statistic was 0.534 without the genotype score and 0.581 with the score (P = 0.01). In a model adjusted for sex and self-reported family history of diabetes, the C statistic was 0.595 without the genotype score and 0.615 with the score (P = 0.11). low (≤15, 41 cases of diabetes among 605 participants at risk) medium (16 to 20, 169 cases among 1562 at risk) high (≥21, 45 cases among 267 at risk) [01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3] [01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B]",
+  "verdicts": [
+    {
+      "claim_id": "C-01",
+      "number": 1,
+      "claim": "The C statistic was 0.534 without the genotype score and 0.581 with the score (P = 0.01).",
+      "claim_citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 1]",
+      "status": "verified",
+      "evidence": [
+        {
+          "kind": "table",
+          "quote": "The C statistic was 0.534 without the genotype score and 0.581 with the score (P = 0.01).",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3]",
+          "source_path": null
+        },
+        {
+          "kind": "data",
+          "quote": "Sex,0.534,0.502,0.565,0.581,0.546,0.617,0.01",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | data/table_3_model_discrimination.csv:2]",
+          "source_path": null
+        }
+      ],
+      "reporting_gaps": [],
+      "reported_values": [
+        {
+          "value": 0.534,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 0.581,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 0.01,
+          "row": null,
+          "column": null,
+          "label": null
+        }
+      ],
+      "data_file": "data/table_3_model_discrimination.csv",
+      "row": null,
+      "column": null,
+      "confidence": 0.7,
+      "notes": "All 3 reported values match the same data row 'Sex'; [01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3] | [01_Meigs_2008_Type_2_Diabetes | data/table_3_model_discrimination.csv:2]"
+    },
+    {
+      "claim_id": "C-02",
+      "number": 2,
+      "claim": "In a model adjusted for sex and self-reported family history of diabetes, the C statistic was 0.595 without the genotype score and 0.615 with the score (P = 0.11).",
+      "claim_citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 1]",
+      "status": "verified",
+      "evidence": [
+        {
+          "kind": "table",
+          "quote": "In a model adjusted for sex and self-reported family history of diabetes, the C statistic was 0.595 without the genotype score and 0.615 with the score (P = 0.11).",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3]",
+          "source_path": null
+        },
+        {
+          "kind": "data",
+          "quote": "Sex and self-reported family history,0.595,0.560,0.630,0.615,0.579,0.652,0.11",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | data/table_3_model_discrimination.csv:3]",
+          "source_path": null
+        }
+      ],
+      "reporting_gaps": [],
+      "reported_values": [
+        {
+          "value": 0.595,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 0.615,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 0.11,
+          "row": null,
+          "column": null,
+          "label": null
+        }
+      ],
+      "data_file": "data/table_3_model_discrimination.csv",
+      "row": null,
+      "column": null,
+      "confidence": 0.7,
+      "notes": "All 3 reported values match the same data row 'Sex and self-reported family history'; [01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3] | [01_Meigs_2008_Type_2_Diabetes | data/table_3_model_discrimination.csv:3]"
+    },
+    {
+      "claim_id": "C-03",
+      "number": 3,
+      "claim": "low (≤15, 41 cases of diabetes among 605 participants at risk)",
+      "claim_citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6]",
+      "status": "verified",
+      "evidence": [
+        {
+          "kind": "figure",
+          "quote": "low (≤15, 41 cases of diabetes among 605 participants at risk)",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B]",
+          "source_path": null
+        },
+        {
+          "kind": "data",
+          "quote": "7,15,605,41",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:2]",
+          "source_path": null
+        }
+      ],
+      "reporting_gaps": [],
+      "reported_values": [
+        {
+          "value": 41,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 605,
+          "row": null,
+          "column": null,
+          "label": null
+        }
+      ],
+      "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+      "row": null,
+      "column": null,
+      "confidence": 0.7,
+      "notes": "All 2 reported values match the same data row '7'; [01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B] | [01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:2]"
+    },
+    {
+      "claim_id": "C-04",
+      "number": 4,
+      "claim": "medium (16 to 20, 169 cases among 1562 at risk)",
+      "claim_citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6]",
+      "status": "verified",
+      "evidence": [
+        {
+          "kind": "figure",
+          "quote": "medium (16 to 20, 169 cases among 1562 at risk)",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B]",
+          "source_path": null
+        },
+        {
+          "kind": "data",
+          "quote": "16,20,1562,169",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:3]",
+          "source_path": null
+        }
+      ],
+      "reporting_gaps": [],
+      "reported_values": [
+        {
+          "value": 169,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 1562,
+          "row": null,
+          "column": null,
+          "label": null
+        }
+      ],
+      "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+      "row": null,
+      "column": null,
+      "confidence": 0.7,
+      "notes": "All 2 reported values match the same data row '16'; [01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B] | [01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:3]"
+    },
+    {
+      "claim_id": "C-05",
+      "number": 5,
+      "claim": "high (≥21, 45 cases among 267 at risk)",
+      "claim_citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6]",
+      "status": "verified",
+      "evidence": [
+        {
+          "kind": "figure",
+          "quote": "high (≥21, 45 cases among 267 at risk)",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B]",
+          "source_path": null
+        },
+        {
+          "kind": "data",
+          "quote": "21,27,267,45",
+          "citation": "[01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:4]",
+          "source_path": null
+        }
+      ],
+      "reporting_gaps": [],
+      "reported_values": [
+        {
+          "value": 45,
+          "row": null,
+          "column": null,
+          "label": null
+        },
+        {
+          "value": 267,
+          "row": null,
+          "column": null,
+          "label": null
+        }
+      ],
+      "data_file": "data/figure_1b_diabetes_incidence_counts.csv",
+      "row": null,
+      "column": null,
+      "confidence": 0.7,
+      "notes": "All 2 reported values match the same data row '21'; [01_Meigs_2008_Type_2_Diabetes | pág. 6, sección Results, Figura 1B] | [01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:4]"
+    }
+  ],
+  "reporting_gaps": [
+    {
+      "kind": "missing_code",
+      "description": "No code files found in 01_Meigs_2008_Type_2_Diabetes",
+      "citation": null
+    },
+    {
+      "kind": "missing_evidence",
+      "description": "Offline mode skipped textual verification (LLM); the textual channel was not assessed. Only the deterministic data channel ran.",
+      "citation": null
+    }
+  ],
+  "documented_problems": [],
+  "missing_information": [
+    {
+      "kind": "missing_code",
+      "description": "No code files found in 01_Meigs_2008_Type_2_Diabetes",
+      "citation": null
+    },
+    {
+      "kind": "missing_evidence",
+      "description": "Offline mode skipped textual verification (LLM); the textual channel was not assessed. Only the deterministic data channel ran.",
+      "citation": null
+    }
+  ],
+  "questions_for_authors": [],
+  "recommendation": "Minor revision",
+  "recommendation_confidence": 0.7,
+  "data_code_check": "verified",
+  "claims_source": "manual"
+}

@@ -114,6 +114,27 @@ La CLI activa la caché por defecto; `--no-cache` la desactiva para esa ejecuci�
 En este modo los claims del LLM no se extraen ni se evalúan; el dossier lo
 declara explícitamente.
 
+### Demo reproducible sin modelo
+
+Ejecuta la demo con cinco claims Meigs escritos a mano y verificación
+determinista de datos:
+
+```powershell
+.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review AI_Robotix_Hackathon_Papers --output outputs_demo --offline --claims-file claims_meigs.json
+```
+
+Para la demo sintética de discrepancia, copia el paper a `$env:TEMP`, cambia
+`0.581` por `0.612` únicamente en la fila `Sex` de la copia y ejecuta:
+
+```powershell
+.\.venv\Scripts\python.exe reviewer_ai\cli\main.py review $tempRoot --output outputs_demo_alterado --offline --claims-file claims_meigs.json
+```
+
+`$tempRoot` debe apuntar a la carpeta temporal con la copia de Meigs. Los
+comandos completos de preparación, modificación y limpieza están en
+[`examples/README.md`](./examples/README.md). Estas demos no ejecutan extracción
+por LLM ni verificación textual.
+
 ### Claims manuales
 
 ```powershell

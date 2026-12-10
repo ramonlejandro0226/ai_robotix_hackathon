@@ -1,9 +1,9 @@
 {
-  "overview": "Reviewed 5 papers and 0 claims. Verified: 0; contradicted: 0; cannot be assessed: 0.",
+  "overview": "Reviewed 5 papers and 5 claims. Verified: 5; contradicted: 0; cannot be assessed: 0.",
   "total_papers": 5,
-  "total_claims": 0,
+  "total_claims": 5,
   "counts": {
-    "verified": 0,
+    "verified": 5,
     "failed": 0,
     "inconclusive": 0,
     "not_runnable": 0,
@@ -11,7 +11,7 @@
   },
   "by_paper": {
     "01_Meigs_2008_Type_2_Diabetes": {
-      "verified": 0,
+      "verified": 5,
       "failed": 0,
       "inconclusive": 0,
       "not_runnable": 0,
@@ -54,7 +54,7 @@
     },
     {
       "kind": "missing_evidence",
-      "description": "Offline mode skipped LLM claim extraction; no claims were generated or verified.",
+      "description": "Offline mode skipped textual verification (LLM); the textual channel was not assessed. Only the deterministic data channel ran.",
       "citation": null
     },
     {
@@ -103,11 +103,11 @@
     {
       "kind": "missing_code",
       "description": "No code files found in 01_Meigs_2008_Type_2_Diabetes",
-      "citation": "[01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:1]"
+      "citation": "[01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3]"
     },
     {
       "kind": "missing_evidence",
-      "description": "Offline mode skipped LLM claim extraction; no claims were generated or verified.",
+      "description": "Offline mode skipped textual verification (LLM); the textual channel was not assessed. Only the deterministic data channel ran.",
       "citation": null
     },
     {
@@ -154,7 +154,7 @@
   "conflicting_findings": [],
   "shared_data": [],
   "additional_evidence_needed": [
-    "01_Meigs_2008_Type_2_Diabetes: No code files found in 01_Meigs_2008_Type_2_Diabetes [01_Meigs_2008_Type_2_Diabetes | data/figure_1b_diabetes_incidence_counts.csv:1]",
+    "01_Meigs_2008_Type_2_Diabetes: No code files found in 01_Meigs_2008_Type_2_Diabetes [01_Meigs_2008_Type_2_Diabetes | pág. 1, sección Abstract, Tabla 3]",
     "02_Cohen_2018_CancerSEEK: No code files found in 02_Cohen_2018_CancerSEEK [02_Cohen_2018_CancerSEEK | pág. 1]",
     "03_Strittmatter_1993_APOE_Alzheimers: No code files found in 03_Strittmatter_1993_APOE_Alzheimers [03_Strittmatter_1993_APOE_Alzheimers | data/reported_e4_frequency_one_patient_per_family.csv:1]",
     "04_Parsons_2008_Glioblastoma: No code files found in 04_Parsons_2008_Glioblastoma [04_Parsons_2008_Glioblastoma | data/figure_2_idh1_survival_summary.csv:1]",
