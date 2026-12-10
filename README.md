@@ -79,6 +79,7 @@ copy .env.example .env
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GOOGLE_API_KEY` | Claves de proveedor. |
 | `LLM_MAX_ATTEMPTS` | Intentos por llamada ante 429/5xx/timeout. |
 | `LLM_RETRY_BASE_SECONDS` | Base del backoff exponencial con jitter (tope 60 s). |
+| `LLM_REQUEST_TIMEOUT` | Timeout por solicitud al SDK, en segundos (por defecto 60); los reintentos internos del SDK están desactivados y los controla el wrapper. |
 | `LLM_CACHE` | `on`/`off` para la caché en disco. |
 | `LLM_CACHE_DIR` | Carpeta de caché (por defecto `.llm_cache`, ignorada por Git). |
 | `CLAIM_EXTRACT_BUDGET_CHARS` | Presupuesto de texto por tanda de extracción (por defecto 12000; reduce este valor si el proveedor limita tokens por solicitud). |

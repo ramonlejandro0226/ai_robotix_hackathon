@@ -43,7 +43,7 @@ if genai is not None:
             def __init__(self, model: str, system_instruction: str | None = None):
                 self.model = model
                 self.system_instruction = system_instruction
-                self._client = genai.Client()
+                self._client = _google_client()
 
             def generate_content(self, contents, generation_config=None):
                 from google.genai import types
@@ -192,6 +192,39 @@ def _retry_base_delay() -> float:
     except (TypeError, ValueError):
         base = 2.0
     return base if base > 0 else 2.0
+
+
+def _request_timeout() -> float:
+    """Request timeout in seconds; default to one minute."""
+    try:
+        timeout = float(os.getenv("LLM_REQUEST_TIMEOUT", "60"))
+    except (TypeError, ValueError):
+        timeout = 60.0
+    return timeout if timeout > 0 else 60.0
+
+
+def _google_retry_options():
+    """Disable SDK-internal retries; the shared wrapper owns retries."""
+    from google.genai import types
+
+    return types.HttpRetryOptions(attempts=1)
+
+
+def _google_http_options():
+    """Translate the configured timeout to google-genai milliseconds."""
+    from google.genai import types
+
+    return types.HttpOptions(
+        timeout=max(1, int(_request_timeout() * 1000)),
+        retry_options=_google_retry_options(),
+    )
+
+
+def _google_client():
+    return genai.Client(
+        api_key=os.getenv("GOOGLE_API_KEY"),
+        http_options=_google_http_options(),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +389,12 @@ def _local_client(base_url_env: str, api_key_env: str) -> "openai.OpenAI":
         or (os.getenv("LLM_API_KEY") or "").strip()
         or _DEFAULT_LOCAL_API_KEY
     )
-    return openai.OpenAI(base_url=base_url, api_key=api_key)
+    return openai.OpenAI(
+        base_url=base_url,
+        api_key=api_key,
+        timeout=_request_timeout(),
+        max_retries=0,
+    )
 
 
 def _hashed_embedding(text: str, dimensions: int = 256) -> List[float]:
@@ -411,7 +449,10 @@ def chat_completion(
         return cached_response
 
     if provider == "openai":
-        client = openai.OpenAI()
+        client = openai.OpenAI(
+            timeout=_request_timeout(),
+            max_retries=0,
+        )
         response = _retry_call(
             lambda: client.chat.completions.create(
                 model=model,
@@ -449,7 +490,11 @@ def chat_completion(
                 conversation.append(m)
         if not conversation:
             raise ValueError("Anthropic requires at least one user or assistant message")
-        client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
+        client = anthropic.Anthropic(
+            api_key=os.getenv("ANTHROPIC_API_KEY"),
+            timeout=_request_timeout(),
+            max_retries=0,
+        )
         response = _retry_call(
             lambda: client.messages.create(
                 model=model,
@@ -524,7 +569,10 @@ def get_embedding(
         cached_embedding = _cache_get(embedding_key)
         if cached_embedding is not None:
             return cached_embedding
-        client = openai.OpenAI()
+        client = openai.OpenAI(
+            timeout=_request_timeout(),
+            max_retries=0,
+        )
         response = _retry_call(
             lambda: client.embeddings.create(
                 model=model,
@@ -569,28 +617,23 @@ def get_embedding(
             raise ValueError("EMBEDDING_MODEL must be configured for provider google")
         if genai is None:
             raise ValueError("google-genai is not installed")
-        if hasattr(genai, "embed_content"):
-            genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
-            embedding_key = _cache_key(
-                f"embedding:{provider}", model, [{"role": "user", "content": text}], 0.0, None
-            )
-            cached_embedding = _cache_get(embedding_key)
-            if cached_embedding is not None:
-                return cached_embedding
-            result = _retry_call(
-                lambda: genai.embed_content(model=model, content=text)
-            )
-            vector = result["embedding"]
-            _cache_set(embedding_key, vector)
-            return vector
-        client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
+        genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+        embedding_key = _cache_key(
+            f"embedding:{provider}", model, [{"role": "user", "content": text}], 0.0, None
+        )
+        cached_embedding = _cache_get(embedding_key)
+        if cached_embedding is not None:
+            return cached_embedding
+        client = _google_client()
         result = _retry_call(
             lambda: client.models.embed_content(model=model, contents=text)
         )
         values = getattr(result, "embeddings", None)
         if values:
             first = values[0]
-            return list(getattr(first, "values", first))
+            vector = list(getattr(first, "values", first))
+            _cache_set(embedding_key, vector)
+            return vector
 
     raise ValueError(f"Embedding not supported for provider: {provider}")
 

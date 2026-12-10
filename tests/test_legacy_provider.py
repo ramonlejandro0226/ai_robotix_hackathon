@@ -34,7 +34,7 @@ def test_openai_uses_current_client_api() -> None:
         )
 
     assert result == "answer"
-    openai_client.assert_called_once_with()
+    openai_client.assert_called_once_with(timeout=60.0, max_retries=0)
     client.chat.completions.create.assert_called_once_with(
         model="model-id",
         messages=[{"role": "user", "content": "question"}],
@@ -57,10 +57,13 @@ def test_anthropic_preserves_conversation_roles() -> None:
 
     with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}), patch(
         "reviewer_ai.llm.provider.anthropic.Anthropic", return_value=client
-    ):
+    ) as anthropic_client:
         result = chat_completion("anthropic", "model-id", messages)
 
     assert result == "answer"
+    anthropic_client.assert_called_once_with(
+        api_key="test-key", timeout=60.0, max_retries=0
+    )
     client.messages.create.assert_called_once_with(
         model="model-id",
         max_tokens=1000,
