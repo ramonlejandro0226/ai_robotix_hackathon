@@ -26,10 +26,14 @@ sistema nunca inventa citas, valores ni evidencia.
   re-clasificación por LLM. Todo fragmento citado debe aparecer literalmente en
   la fuente extraída del PDF.
 - **Verificación numérica determinista**: compara la celda indicada
-  (`data_file`, `row`, `column`) con el valor reportado, aplicando el redondeo
-  de los decimales declarados. Los claims con varios valores solo se verifican
-  cuando todos coinciden en la misma fila. Una columna arbitraria no produce
-  `Verified`.
+  (`data_file`, `row`, `column`) con el valor reportado. El redondeo solo puede
+  verificar valores con al menos dos decimales o dos cifras significativas;
+  una coincidencia numérica exacta se admite aunque el valor tenga menos
+  precisión. Los valores más imprecisos que coinciden únicamente al redondear
+  quedan como `Cannot be assessed` con una brecha explícita. Los archivos se
+  resuelven por ID de tabla/figura o contenido numérico; si hay empate, no se
+  adivina. Los claims con varios valores solo se verifican cuando todos
+  coinciden en la misma fila. Una columna arbitraria no produce `Verified`.
 - **Sandbox de código**: ejecución en un directorio temporal aislado con timeout
   configurable; `.rda`/`.Rd` se marcan como `not_runnable` (no son errores).
 - **Multi-proveedor**: OpenAI, Anthropic, Google y endpoints compatibles con la

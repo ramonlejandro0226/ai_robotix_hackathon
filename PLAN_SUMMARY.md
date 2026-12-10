@@ -408,3 +408,29 @@ aserciones anteriores. `pip check` ya estaba limpio al iniciar esta fase.
   se atribuyen a este intento ni se auditaron como resultado actual. Pendiente:
   confirmar que el endpoint LLM está respondiendo y volver a ejecutar/auditar
   Meigs una sola vez.
+
+### Fase 12 — límites LLM y resolución numérica conservadora ✅
+
+- Los clientes OpenAI, OpenAI-compatible, Anthropic y Google reciben el
+  timeout configurable `LLM_REQUEST_TIMEOUT` (60 segundos por defecto) y se
+  desactivaron los reintentos internos de SDK para dejar el control al wrapper.
+- Los archivos de datos se resuelven por ID de tabla/figura con límites de
+  nombre; la búsqueda por contenido evalúa todos los valores reportados y
+  selecciona solo un candidato con puntuación única máxima.
+- Una comparación por redondeo necesita al menos dos decimales o dos cifras
+  significativas. Los valores menos precisos que solo coinciden al redondear
+  quedan como `Cannot be assessed` con una brecha explícita; las coincidencias
+  exactas y el redondeo con precisión suficiente se conservan.
+- Regresiones escritas primero fallaron como se esperaba para ranking
+  multivalor y precisión insuficiente. La suite completa pasó de **295** a
+  **307 tests verdes**; la suite dirigida del resolver terminó con **20
+  passed**.
+- Commits: `09a3ece` (timeout LLM), `f23e088` (IDs de tabla/figura),
+  `a57c12b` (ranking de valores), `18fd160` (precisión mínima) y `ad963b8`
+  (expectativas de clientes compatibles con el timeout).
+- El preflight no reveló valores y confirmó que `.env`, provider, modelo y la
+  clave correspondiente están configurados, pero falta `EMBEDDING_MODEL`,
+  requerido para el proveedor configurado; por ello no se ejecutó una corrida
+  live nueva sobre Meigs ni se atribuyeron outputs antiguos a esta tarea.
+- `.env` sigue ignorado por Git. Pendiente: definir el modelo de embeddings y,
+  con el endpoint confirmado, ejecutar y auditar una revisión live de Meigs.
