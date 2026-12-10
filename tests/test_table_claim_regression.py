@@ -369,6 +369,35 @@ def test_source_location_table_label_resolves_normalized_filename() -> None:
     assert resolved == [("data/table3_model.csv", target)]
 
 
+def test_content_resolution_scores_all_reported_values_and_requires_unique_winner(
+) -> None:
+    claim = Claim(
+        claim_id="C-01",
+        text="A claim containing multiple values.",
+        reported_values=[
+            {"value": 0.11},
+            {"value": 0.22},
+            {"value": 0.33},
+        ],
+    )
+    best = SimpleNamespace(df=pd.DataFrame({"value": [0.11, 0.22, 0.33]}))
+    partial = SimpleNamespace(df=pd.DataFrame({"value": [0.11, 0.90]}))
+    winner = _resolve_claim_data_file(
+        claim,
+        {"data/candidate_a.csv": partial, "data/candidate_b.csv": best},
+    )
+
+    tied_a = SimpleNamespace(df=pd.DataFrame({"value": [0.11, 0.22]}))
+    tied_b = SimpleNamespace(df=pd.DataFrame({"value": [0.22, 0.33]}))
+    tied = _resolve_claim_data_file(
+        claim,
+        {"data/tied_a.csv": tied_a, "data/tied_b.csv": tied_b},
+    )
+
+    assert winner == [("data/candidate_b.csv", best)]
+    assert tied == []
+
+
 def test_extract_documented_correction_targets_handles_pasted_text() -> None:
     meigs = (
         "InTable2, publishedPValueshouldread4.6×10−5. "

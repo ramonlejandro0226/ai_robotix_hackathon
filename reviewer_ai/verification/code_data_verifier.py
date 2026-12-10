@@ -220,33 +220,46 @@ def _resolve_claim_data_file(
     if len(hint_matches) > 1:
         return []
 
-    target = claim.reported_value
-    if target is None:
-        extracted = _extract_reported_values(claim.text)
-        target = next(iter(extracted.values()), None)
-    content_matches: Dict[str, Any] = {}
-    if target is not None:
+    target_values: list[float] = []
+    for item in claim.reported_values:
+        try:
+            target_values.append(float(item["value"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not target_values and claim.reported_value is not None:
+        try:
+            target_values.append(float(claim.reported_value))
+        except (TypeError, ValueError):
+            pass
+    if not target_values:
+        target_values.extend(_extract_reported_values(claim.text).values())
+
+    content_scores: Dict[str, Tuple[Any, int]] = {}
+    if target_values:
         for name, result in sorted(data_files.items()):
-            dfs = getattr(result, "sheets", None)
-            frames = list(dfs.values()) if dfs else [getattr(result, "df", None)]
-            numeric_match = False
+            sheets = getattr(result, "sheets", None)
+            frames = list(sheets.values()) if sheets else [getattr(result, "df", None)]
+            matched_values: set[int] = set()
             for df in frames:
                 if df is None:
                     continue
-                for cell in df.to_numpy().ravel():
-                    try:
-                        value = float(cell)
-                    except (TypeError, ValueError):
-                        continue
-                    if abs(value - float(target)) <= 1e-12:
-                        numeric_match = True
-                        break
-                if numeric_match:
-                    break
-            if numeric_match:
-                content_matches[name] = result
-    if len(content_matches) == 1:
-        return list(content_matches.items())
+                cells = df.to_numpy().ravel()
+                for index, target in enumerate(target_values):
+                    if any(_reported_matches(cell, target) for cell in cells):
+                        matched_values.add(index)
+            if matched_values:
+                content_scores[name] = (result, len(matched_values))
+    if content_scores:
+        highest_score = max(score for _result, score in content_scores.values())
+        winners = [
+            (name, result)
+            for name, (result, score) in content_scores.items()
+            if score == highest_score
+        ]
+        if len(winners) == 1:
+            name, result = winners[0]
+            return _resolve_sheet_candidate(claim, name, result)
+        return []
     if len(data_files) == 1:
         name, result = next(iter(sorted(data_files.items())))
         if getattr(result, "sheets", None):
